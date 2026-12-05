@@ -3,9 +3,11 @@
 import { useEffect, useState, useRef } from 'react'
 import { useParams } from 'next/navigation'
 import { S2SignatureUpload } from '@/app/components/common/S2SignatureUpload'
+import { getS2ExamTypeConfig } from '@/lib/s2/exam-types'
 
 interface S2Session {
   id: string
+  exam_type?: string
   student_name: string
   student_nim: string
   specialization: string
@@ -143,12 +145,15 @@ export default function S2PublicAttendancePage() {
   if (error) return <div className="flex items-center justify-center min-h-[60vh] text-red-500 font-serif text-lg">{error}</div>
   if (!session) return null
 
+  // Heading follows the session's examination type (proposal / hasil / sidang)
+  const examLabel = getS2ExamTypeConfig(session.exam_type).label
+
   return (
     <div className="max-w-4xl mx-auto p-4 font-serif">
       <div className="bg-white rounded-lg shadow-md p-6">
         <div className="text-center border-b-2 border-black pb-4 mb-6">
           <img src="/kop-surat-resize.png" alt="KOP UPN Veteran Jakarta" className="mx-auto max-h-16 mb-3" />
-          <h1 className="text-xl font-bold uppercase">Daftar Hadir Seminar Proposal Tesis</h1>
+          <h1 className="text-xl font-bold uppercase">Daftar Hadir {examLabel}</h1>
           <p className="text-sm">PROGRAM STUDI KESEHATAN MASYARAKAT PROGRAM MAGISTER</p>
           <p className="text-sm">FAKULTAS ILMU KESEHATAN UPN &ldquo;VETERAN&rdquo; JAKARTA</p>
           <p className="text-sm font-bold mt-1">SEMESTER {session.semester} T.A. {session.ta}</p>
@@ -170,7 +175,7 @@ export default function S2PublicAttendancePage() {
         </div>
 
         <div className="mb-8">
-          <h2 className="font-bold text-center mb-2">Daftar Hadir Peserta Seminar Proposal Tesis</h2>
+          <h2 className="font-bold text-center mb-2">Daftar Hadir Peserta {examLabel}</h2>
           <table className="template-table text-sm">
             <thead>
               <tr><th className="w-8">NO</th><th>NAMA PESERTA</th><th className="w-28">NIM</th><th className="w-24">TANDA TANGAN</th><th className="w-16">KET</th></tr>

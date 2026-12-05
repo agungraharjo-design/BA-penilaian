@@ -1,373 +1,115 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/app/components/AuthProvider'
-import { S2_EXAM_TYPE_LABELS, S2_STATUS_LABELS } from '@/types/s2'
+import { S2_EXAM_TYPE_CONFIGS, S2_EXAM_TYPE_ORDER, getS2Rubric } from '@/lib/s2/exam-types'
 
-interface S2SessionListItem {
-  id: string
-  exam_type: string
-  status: string
-  student_name: string
-  student_nim: string
-  thesis_title: string
-  specialization: string
-  exam_date: string | null
-  venue: string
-  created_at: string
+const CARD_ICONS: Record<string, string> = {
+  proposal:
+    'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
+  hasil:
+    'M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253',
+  sidang:
+    'M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4',
 }
 
+const CARD_ACCENTS: Record<string, string> = {
+  proposal: 'bg-emerald-100 group-hover:bg-emerald-900',
+  hasil: 'bg-green-100 group-hover:bg-green-900',
+  sidang: 'bg-teal-100 group-hover:bg-teal-800',
+}
+
+// S2 Kesmas selector menu: one entry per examination type. Each entry opens the
+// session list of that type (/s2/sessions/[examType]); the sessions themselves
+// stay on /s2/session/[id].
 export default function S2SessionsPage() {
-  const router = useRouter()
-  const { profile, isDosen, isSuperadmin } = useAuth()
-  const [sessions, setSessions] = useState<S2SessionListItem[]>([])
+  const [counts, setCounts] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
-  const [search, setSearch] = useState('')
-  const [filterType, setFilterType] = useState<string>('all')
-  const [filterStatus, setFilterStatus] = useState<string>('all')
-  const [showCreate, setShowCreate] = useState(false)
 
   useEffect(() => {
-    loadSessions()
+    let cancelled = false
+    async function loadCounts() {
+      const { data, error } = await supabase.from('s2_sessions').select('exam_type')
+      if (cancelled) return
+      if (error) {
+        console.error('Error loading S2 session counts:', error)
+      } else {
+        const next: Record<string, number> = {}
+        for (const s of data || []) next[s.exam_type] = (next[s.exam_type] || 0) + 1
+        setCounts(next)
+      }
+      setLoading(false)
+    }
+    loadCounts()
+    return () => { cancelled = true }
   }, [])
 
-  async function loadSessions() {
-    setLoading(true)
-    const { data, error } = await supabase
-      .from('s2_sessions')
-      .select('*')
-      .order('created_at', { ascending: false })
-
-    if (error) {
-      console.error('Error loading S2 sessions:', error)
-      setSessions([])
-    } else {
-      setSessions(data || [])
-    }
-    setLoading(false)
-  }
-
-  async function createSession(data: {
-    student_name: string
-    student_nim: string
-    thesis_title: string
-    specialization: string
-    exam_date: string
-    venue: string
-    semester: string
-    academic_year: string
-  }) {
-    const { data: result, error } = await supabase
-      .from('s2_sessions')
-      .insert({
-        ...data,
-        exam_type: 'proposal',
-        status: 'draft',
-        study_program: 'Kesehatan Masyarakat',
-        degree_program: 'Program Magister',
-        rubric_version: 'proposal-v1',
-        created_by: profile?.id,
-      })
-      .select('id')
-      .single()
-
-    if (error) {
-      alert('Gagal membuat sesi: ' + error.message)
-      return
-    }
-
-    setShowCreate(false)
-    router.push(`/s2/session/${result.id}`)
-  }
-
-  const filtered = sessions.filter((s) => {
-    if (filterType !== 'all' && s.exam_type !== filterType) return false
-    if (filterStatus !== 'all' && s.status !== filterStatus) return false
-    if (search.trim()) {
-      const q = search.toLowerCase()
-      return (
-        s.student_name?.toLowerCase().includes(q) ||
-        s.student_nim?.toLowerCase().includes(q) ||
-        s.thesis_title?.toLowerCase().includes(q)
-      )
-    }
-    return true
-  })
-
   return (
-    <div className="max-w-5xl mx-auto p-4 font-serif">
-      {/* Header */}
-      <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <Link href="/program" className="text-sm text-blue-700 hover:underline mb-2 inline-block">
-              ← Kembali ke Pilih Program
-            </Link>
-            <h1 className="text-2xl font-bold">S2 Kesmas — Seminar Proposal Tesis</h1>
-            <p className="text-sm text-gray-600">
-              Program Studi Kesehatan Masyarakat Program Magister
-            </p>
-          </div>
-          {isDosen && (
-            <button
-              onClick={() => setShowCreate(!showCreate)}
-              className="bg-green-900 text-white px-4 py-2 rounded-lg hover:bg-green-800 font-sans text-sm font-medium"
-            >
-              + Buat Sesi Baru
-            </button>
-          )}
+    <div className="min-h-screen bg-gray-50 px-4 py-10 font-serif">
+      <div className="w-full max-w-5xl mx-auto">
+        {/* Header */}
+        <div className="bg-white rounded-lg shadow-md p-6 mb-6 text-center">
+          <img
+            src="/kop-surat-resize.png"
+            alt="KOP UPN Veteran Jakarta"
+            className="mx-auto mb-4"
+            style={{ maxWidth: '100%', maxHeight: '100px', width: 'auto', height: 'auto' }}
+          />
+          <Link href="/program" className="text-sm text-green-800 hover:underline mb-2 inline-block">
+            ← Kembali ke Pilih Program
+          </Link>
+          <h1 className="text-2xl font-bold uppercase">S2 Kesehatan Masyarakat</h1>
+          <p className="text-sm text-gray-600">
+            Seminar Proposal, Hasil &amp; Sidang Tesis Program Magister
+          </p>
+          <p className="text-xs text-gray-500 mt-1">
+            Program Studi Kesehatan Masyarakat Program Magister — Fakultas Ilmu Kesehatan UPN
+            &ldquo;Veteran&rdquo; Jakarta
+          </p>
         </div>
 
-        {/* Create form */}
-        {showCreate && (
-          <CreateSessionForm onSubmit={createSession} onCancel={() => setShowCreate(false)} />
-        )}
-      </div>
-
-      {/* Filters */}
-      <div className="bg-white rounded-lg shadow-md p-4 mb-4 flex flex-wrap gap-3 items-center">
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="flex-1 min-w-[200px] border border-gray-300 rounded px-3 py-2 font-serif text-sm"
-          placeholder="Cari nama, NIM, atau judul..."
-        />
-        <select
-          value={filterType}
-          onChange={(e) => setFilterType(e.target.value)}
-          className="border border-gray-300 rounded px-3 py-2 font-serif text-sm"
-        >
-          <option value="all">Semua Jenis</option>
-          <option value="proposal">Seminar Proposal</option>
-          <option value="hasil">Seminar Hasil</option>
-          <option value="sidang">Sidang Tesis</option>
-        </select>
-        <select
-          value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value)}
-          className="border border-gray-300 rounded px-3 py-2 font-serif text-sm"
-        >
-          <option value="all">Semua Status</option>
-          <option value="draft">Draft</option>
-          <option value="scheduled">Terjadwal</option>
-          <option value="in_progress">Berlangsung</option>
-          <option value="completed">Selesai</option>
-          <option value="cancelled">Dibatalkan</option>
-        </select>
-        {(search || filterType !== 'all' || filterStatus !== 'all') && (
-          <button
-            onClick={() => { setSearch(''); setFilterType('all'); setFilterStatus('all') }}
-            className="text-sm text-gray-500 hover:text-gray-700 px-2"
-          >
-            ✕ Reset
-          </button>
-        )}
-      </div>
-
-      {/* Session list */}
-      <div className="bg-white rounded-lg shadow-md p-6">
-        {loading ? (
-          <p className="text-gray-500 text-center py-8">Memuat...</p>
-        ) : filtered.length === 0 ? (
-          <div className="text-center py-8">
-            <p className="text-gray-500 mb-4">
-              {sessions.length === 0
-                ? 'Belum ada sesi S2. Buat sesi baru untuk memulai.'
-                : 'Tidak ditemukan hasil untuk filter ini.'}
-            </p>
-            {isDosen && sessions.length === 0 && (
-              <button
-                onClick={() => setShowCreate(true)}
-                className="bg-green-900 text-white px-4 py-2 rounded-lg hover:bg-green-800 font-sans text-sm font-medium"
+        {/* Selector: one card per examination type */}
+        <div className="grid md:grid-cols-3 gap-6">
+          {S2_EXAM_TYPE_ORDER.map((t) => {
+            const cfg = S2_EXAM_TYPE_CONFIGS[t]
+            const rubric = getS2Rubric(null, t)
+            return (
+              <Link
+                key={t}
+                href={`/s2/sessions/${t}`}
+                className="group block bg-white rounded-xl shadow-lg p-6 border border-gray-200 hover:shadow-xl hover:border-green-300 transition-all duration-300"
               >
-                + Buat Sesi Baru
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {filtered.map((s) => (
-              <div
-                key={s.id}
-                onClick={() => router.push(`/s2/session/${s.id}`)}
-                className="flex items-center justify-between p-4 border rounded-lg hover:bg-green-50 cursor-pointer transition-colors"
-              >
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold">{s.student_name}</span>
-                    <span className="text-gray-500 text-sm">({s.student_nim})</span>
-                    <span className="text-xs bg-green-100 text-green-800 px-2 py-0.5 rounded-full font-sans">
-                      {S2_EXAM_TYPE_LABELS[s.exam_type as keyof typeof S2_EXAM_TYPE_LABELS] || s.exam_type}
-                    </span>
-                    <span className="text-xs bg-gray-100 text-gray-700 px-2 py-0.5 rounded-full font-sans">
-                      {S2_STATUS_LABELS[s.status as keyof typeof S2_STATUS_LABELS] || s.status}
-                    </span>
+                <div className="flex items-start gap-4">
+                  <div
+                    className={`flex-shrink-0 w-14 h-14 rounded-xl flex items-center justify-center text-green-800 group-hover:text-white transition-colors ${CARD_ACCENTS[t]}`}
+                  >
+                    <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={CARD_ICONS[t]} />
+                    </svg>
                   </div>
-                  <p className="text-sm text-gray-600 mt-1 truncate">
-                    {s.thesis_title || '—'}
-                  </p>
-                  {s.exam_date && (
-                    <p className="text-xs text-gray-400 mt-1 font-sans">
-                      {new Date(s.exam_date).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
-                      {s.venue ? ` • ${s.venue}` : ''}
+                  <div>
+                    <h3 className="text-lg font-bold text-gray-900 leading-tight">{cfg.label}</h3>
+                    <p className="text-xs text-gray-500 mt-2 font-sans">
+                      {rubric.length} parameter penilaian
+                      <br />
+                      Ketua Penguji + 3 Anggota Penguji
                     </p>
-                  )}
+                  </div>
                 </div>
-                <svg className="w-5 h-5 text-gray-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
-              </div>
-            ))}
-          </div>
-        )}
+                <div className="mt-5 pt-4 border-t border-gray-100 flex items-center justify-between gap-3">
+                  <span className="text-xs text-gray-500 font-sans">
+                    {loading ? 'Memuat…' : `${counts[t] || 0} sesi`}
+                  </span>
+                  <span className="inline-flex items-center px-4 py-2 bg-green-900 text-white text-sm font-medium rounded-lg group-hover:bg-green-800 transition-colors font-sans">
+                    Buka →
+                  </span>
+                </div>
+              </Link>
+            )
+          })}
+        </div>
       </div>
     </div>
-  )
-}
-
-// ─── CREATE SESSION FORM ─────────────────────────────────────
-function CreateSessionForm({
-  onSubmit,
-  onCancel,
-}: {
-  onSubmit: (data: {
-    student_name: string
-    student_nim: string
-    thesis_title: string
-    specialization: string
-    exam_date: string
-    venue: string
-    semester: string
-    academic_year: string
-  }) => void
-  onCancel: () => void
-}) {
-  const [studentName, setStudentName] = useState('')
-  const [studentNim, setStudentNim] = useState('')
-  const [thesisTitle, setThesisTitle] = useState('')
-  const [specialization, setSpecialization] = useState('')
-  const [examDate, setExamDate] = useState('')
-  const [venue, setVenue] = useState('305 Gedung A')
-  const [semester, setSemester] = useState('Genap')
-  const [academicYear, setAcademicYear] = useState('2025/2026')
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!studentName.trim() || !studentNim.trim()) {
-      alert('Nama dan NIM wajib diisi')
-      return
-    }
-    onSubmit({
-      student_name: studentName.trim(),
-      student_nim: studentNim.trim(),
-      thesis_title: thesisTitle.trim(),
-      specialization: specialization.trim(),
-      exam_date: examDate,
-      venue: venue.trim(),
-      semester: semester.trim(),
-      academic_year: academicYear.trim(),
-    })
-  }
-
-  return (
-    <form onSubmit={handleSubmit} className="border-t pt-4 mt-4 space-y-3">
-      <h3 className="font-semibold text-lg">Buat Sesi Seminar Proposal Baru</h3>
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-sm font-medium mb-1">Nama Mahasiswa *</label>
-          <input
-            value={studentName}
-            onChange={(e) => setStudentName(e.target.value)}
-            className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-            placeholder="Nama lengkap"
-            required
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">NIM *</label>
-          <input
-            value={studentNim}
-            onChange={(e) => setStudentNim(e.target.value)}
-            className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-            placeholder="NIM"
-            required
-          />
-        </div>
-      </div>
-      <div>
-        <label className="block text-sm font-medium mb-1">Judul Proposal Tesis</label>
-        <input
-          value={thesisTitle}
-          onChange={(e) => setThesisTitle(e.target.value)}
-          className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-          placeholder="Judul proposal tesis"
-        />
-      </div>
-      <div className="grid grid-cols-3 gap-3">
-        <div>
-          <label className="block text-sm font-medium mb-1">Peminatan</label>
-          <input
-            value={specialization}
-            onChange={(e) => setSpecialization(e.target.value)}
-            className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-            placeholder="AKK / Epidemiologi / K3 / Kesling"
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">Tanggal Ujian</label>
-          <input
-            type="date"
-            value={examDate}
-            onChange={(e) => setExamDate(e.target.value)}
-            className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">Tempat</label>
-          <input
-            value={venue}
-            onChange={(e) => setVenue(e.target.value)}
-            className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-          />
-        </div>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-sm font-medium mb-1">Semester</label>
-          <input
-            value={semester}
-            onChange={(e) => setSemester(e.target.value)}
-            className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">Tahun Akademik</label>
-          <input
-            value={academicYear}
-            onChange={(e) => setAcademicYear(e.target.value)}
-            className="w-full border border-gray-300 rounded px-3 py-2 font-serif"
-            placeholder="2025/2026"
-          />
-        </div>
-      </div>
-      <div className="flex gap-2 pt-2">
-        <button
-          type="submit"
-          className="bg-green-900 text-white px-4 py-2 rounded hover:bg-green-800 font-sans text-sm font-medium"
-        >
-          Buat Sesi
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          className="bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300 font-sans text-sm font-medium"
-        >
-          Batal
-        </button>
-      </div>
-    </form>
   )
 }

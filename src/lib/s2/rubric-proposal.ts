@@ -2,12 +2,18 @@
 // Based on Form Penilaian Proposal Tesis.xlsx
 
 import type { S2ExamType } from '@/types/s2';
+import { S2_HASIL_RUBRIC_V1, S2_SIDANG_RUBRIC_V1 } from './rubric-hasil-sidang';
 
+// Codes are shared across rubric versions: proposal-v1 uses the last 7,
+// hasil-v1 / sidang-v1 use all 10 (see rubric-hasil-sidang.ts).
 export type S2CriterionCode =
+  | 'abstrak'
   | 'tema_judul'
   | 'pendahuluan'
   | 'tinjauan_pustaka'
   | 'metode_penelitian'
+  | 'hasil_penelitian_pembahasan'
+  | 'penutup'
   | 'daftar_pustaka'
   | 'lampiran'
   | 'presentasi_responsi';
@@ -155,7 +161,7 @@ export const S2_SCORE_STEP = 0.01;
 export const S2_MAX_WEIGHTED_TOTAL = 400;
 
 // ============================================================
-// HASIL TESIS & SIDANG TESIS RUBRICS (Placeholder for future)
+// RUBRIC VERSIONS (one per exam type; see exam-types.ts for lookup)
 // ============================================================
 
 export interface S2RubricVersion {
@@ -171,6 +177,20 @@ export const S2_RUBRICS: Record<string, S2RubricVersion> = {
     examType: 'proposal',
     criteria: S2_PROPOSAL_RUBRIC_V1,
     totalWeight: S2_PROPOSAL_TOTAL_WEIGHT,
+  },
+  // Form Penilaian Hasil Tesis.xlsx - 10 parameters
+  'hasil-v1': {
+    version: 'hasil-v1',
+    examType: 'hasil',
+    criteria: S2_HASIL_RUBRIC_V1,
+    totalWeight: S2_HASIL_RUBRIC_V1.reduce((sum, c) => sum + c.bobot, 0),
+  },
+  // Form Penilaian Sidang Tesis.xlsx - 10 parameters
+  'sidang-v1': {
+    version: 'sidang-v1',
+    examType: 'sidang',
+    criteria: S2_SIDANG_RUBRIC_V1,
+    totalWeight: S2_SIDANG_RUBRIC_V1.reduce((sum, c) => sum + c.bobot, 0),
   },
 };
 

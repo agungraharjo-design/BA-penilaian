@@ -17,7 +17,13 @@ import {
   S2_EXAMINER_TAB_LABELS,
   S2_ROLE_LABELS,
 } from '@/types/s2';
-import { S2_PROPOSAL_RUBRIC_V1 } from '@/lib/s2/rubric-proposal';
+import type { S2Criterion } from '@/lib/s2/rubric-proposal';
+import {
+  getS2ExamTypeConfig,
+  getS2Rubric,
+  sortS2Examiners,
+  type S2ExamTypeConfig,
+} from '@/lib/s2/exam-types';
 import { DOSEN_WHITELIST, isDosenEmail } from '@/lib/dosen';
 import {
   calcTotalSkorXBobot,
@@ -34,10 +40,11 @@ type Tab =
   | 'penilaian-anggota_penguji_3'
   | 'rekap-nilai'
   | 'daftar-hadir'
+  | 'daftar-hadir-audiens'
   | 'preview';
 
-const RUBRIC = S2_PROPOSAL_RUBRIC_V1;
-const DEFAULT_SCORE: (number | null)[] = [null, null, null, null, null, null, null];
+// One null slot per rubric criterion (7 for proposal, 10 for hasil/sidang).
+const emptyScores = (rubric: S2Criterion[]): (number | null)[] => rubric.map(() => null);
 
 const S2_KOORDINATOR_NAME = 'Dr. Apriningsih, S.K.M., M.K.M.';
 const S2_KOORDINATOR_NIP = '197604102021212009';
@@ -97,6 +104,10 @@ export default function S2SessionDetailPage() {
   const [people, setPeople] = useState<S2SessionPerson[]>([]);
   const [scores, setScores] = useState<S2Score[]>([]);
   const [attendance, setAttendance] = useState<S2Attendance[]>([]);
+
+  // Titles, Berita Acara wording and rubric all follow the session's exam type.
+  const cfg = getS2ExamTypeConfig(session?.exam_type);
+  const rubric = getS2Rubric(session?.rubric_version, session?.exam_type);
 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>(isDosen ? 'berita-acara' : 'daftar-hadir');
@@ -253,11 +264,11 @@ export default function S2SessionDetailPage() {
   })();
 
   function getExaminerScores(personId: string): (number | null)[] {
-    const out: (number | null)[] = [null, null, null, null, null, null, null];
+    const out = emptyScores(rubric);
     scores
       .filter((sc) => sc.examiner_person_id === personId)
       .forEach((sc) => {
-        const idx = RUBRIC.findIndex((c) => c.code === sc.criterion_code);
+        const idx = rubric.findIndex((c) => c.code === sc.criterion_code);
         if (idx >= 0) out[idx] = sc.score;
       });
     return out;
@@ -271,7 +282,7 @@ export default function S2SessionDetailPage() {
   }
 
   async function saveScore(examinerPersonId: string, criterionCode: string, score: number | null) {
-    const criterion = RUBRIC.find((c) => c.code === criterionCode)!;
+    const criterion = rubric.find((c) => c.code === criterionCode)!;
     setSyncStatus('saving');
     const { error } = await supabase.from('s2_scores').upsert(
       {
@@ -353,7 +364,7 @@ export default function S2SessionDetailPage() {
     </div>
   );
 
-  const examiners = people.filter((p) => S2_EXAMINER_ROLES.includes(p.role));
+  const examiners = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role)));
   const supervisors = people.filter((p) => p.role === 'pembimbing_1' || p.role === 'pembimbing_2');
 
   const allTabs: { key: Tab; label: string }[] = [
@@ -361,6 +372,7 @@ export default function S2SessionDetailPage() {
     ...S2_EXAMINER_ROLES.map((r) => ({ key: `penilaian-${r}` as Tab, label: S2_EXAMINER_TAB_LABELS[r] || r })),
     { key: 'rekap-nilai', label: 'Rekapitulasi Nilai' },
     { key: 'daftar-hadir', label: 'Daftar Hadir' },
+    { key: 'daftar-hadir-audiens', label: 'Daftar Hadir Audiens' },
     { key: 'preview', label: 'Preview & PDF' },
   ];
 
@@ -385,11 +397,11 @@ export default function S2SessionDetailPage() {
       </div>
 
       <div className="bg-white rounded-lg shadow-md p-4 mb-4 no-print">
-        <Link href="/s2/sessions" className="text-sm text-green-800 hover:underline">← Kembali ke S2 Sessions</Link>
+        <Link href={`/s2/sessions/${cfg.examType}`} className="text-sm text-green-800 hover:underline">← Kembali ke {cfg.label}</Link>
         <h1 className="text-xl font-bold mt-1">{session.student_name} <span className="text-gray-500 text-base">({session.student_nim})</span></h1>
         <p className="text-sm text-gray-600">{session.thesis_title || '—'}</p>
         <p className="text-xs text-gray-400 font-sans mt-1">
-          {session.exam_date ? new Date(session.exam_date).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) : 'Belum dijadwalkan'}
+          {cfg.label} • {session.exam_date ? new Date(session.exam_date).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) : 'Belum dijadwalkan'}
           {session.venue ? ` • ${session.venue}` : ''} • Status: {session.status}
         </p>
       </div>
@@ -406,7 +418,7 @@ export default function S2SessionDetailPage() {
       <div className="bg-white rounded-lg shadow-md p-6 print:shadow-none print:p-0">
         {activeTab === 'berita-acara' && (
           <BeritaAcaraTab
-            session={session} onUpdate={updateSessionField} isDosen={isDosen}
+            session={session} onUpdate={updateSessionField} isDosen={isDosen} cfg={cfg}
             people={people} onSavePerson={savePerson} onAddPerson={(role, name, nip) => addPerson(role, name, nip)} onRemovePerson={removePerson}
           />
         )}
@@ -414,16 +426,19 @@ export default function S2SessionDetailPage() {
           if (activeTab !== `penilaian-${role}`) return null;
           const person = personByRole(role);
           if (!person) return <div key={role} className="text-amber-600">Penguji untuk peran ini belum ditambahkan di Berita Acara.</div>;
-          return <PenilaianTab key={role} session={session} person={person} role={role} scores={getExaminerScores(person.id)} canEdit={canEditExaminer(role)} onSaveScore={(code, val) => saveScore(person.id, code, val)} onSavePerson={savePerson} isDosen={isDosen} onUpdate={updateSessionField} />;
+          return <PenilaianTab key={role} session={session} person={person} role={role} scores={getExaminerScores(person.id)} canEdit={canEditExaminer(role)} onSaveScore={(code, val) => saveScore(person.id, code, val)} onSavePerson={savePerson} isDosen={isDosen} onUpdate={updateSessionField} cfg={cfg} rubric={rubric} />;
         })}
         {activeTab === 'rekap-nilai' && (
-          <RekapNilaiTab session={session} people={people} scores={scores} onUpdate={updateSessionField} isDosen={isDosen} />
+          <RekapNilaiTab session={session} people={people} scores={scores} onUpdate={updateSessionField} isDosen={isDosen} cfg={cfg} rubric={rubric} />
         )}
         {activeTab === 'daftar-hadir' && (
-          <DaftarHadirTab session={session} people={people} attendance={attendance} onSave={(entries, type) => saveAttendance(entries, type)} sessionId={sessionId} isDosen={isDosen} onUpdate={updateSessionField} />
+          <DaftarHadirTab session={session} people={people} attendance={attendance} onSave={(entries, type) => saveAttendance(entries, type)} sessionId={sessionId} isDosen={isDosen} onUpdate={updateSessionField} cfg={cfg} />
+        )}
+        {activeTab === 'daftar-hadir-audiens' && (
+          <DaftarHadirAudiensTab session={session} people={people} attendance={attendance} onSave={(entries) => saveAttendance(entries, 'audiens')} isDosen={isDosen} cfg={cfg} />
         )}
         {activeTab === 'preview' && (
-          <S2Preview session={session} people={people} scores={scores} attendance={attendance} onUpdate={updateSessionField} />
+          <S2Preview session={session} people={people} scores={scores} attendance={attendance} onUpdate={updateSessionField} cfg={cfg} rubric={rubric} />
         )}
       </div>
     </div>
@@ -432,7 +447,7 @@ export default function S2SessionDetailPage() {
 
 // ─── BERITA ACARA (mirrors S1, S2 wording, 4 penguji) ─────────
 const BeritaAcaraTab = memo(function BeritaAcaraTab({
-  session, onUpdate, isDosen, people, onSavePerson, onAddPerson, onRemovePerson,
+  session, onUpdate, isDosen, people, onSavePerson, onAddPerson, onRemovePerson, cfg,
 }: {
   session: S2Session;
   onUpdate: (f: keyof S2Session, v: any) => void;
@@ -441,6 +456,7 @@ const BeritaAcaraTab = memo(function BeritaAcaraTab({
   onSavePerson: (id: string, f: 'display_name' | 'nip' | 'signature_path', v: string) => void;
   onAddPerson: (role: string, name: string, nip: string) => void;
   onRemovePerson: (id: string) => void;
+  cfg: S2ExamTypeConfig;
 }) {
   const field = (label: string, f: keyof S2Session, placeholder = '') => (
     <div className="flex">
@@ -453,7 +469,7 @@ const BeritaAcaraTab = memo(function BeritaAcaraTab({
     </div>
   );
 
-  const examiners = people.filter((p) => S2_EXAMINER_ROLES.includes(p.role));
+  const examiners = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role)));
   const supervisors = people.filter((p) => p.role === 'pembimbing_1' || p.role === 'pembimbing_2');
 
   const ALL_ROLES = [
@@ -467,12 +483,12 @@ const BeritaAcaraTab = memo(function BeritaAcaraTab({
 
   return (
     <div className="space-y-4">
-      <DocHeader title="Laporan Seminar Proposal Tesis" semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
+      <DocHeader title={cfg.reportTitle} semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
 
       <p>
         Pada hari ini{' '}
         <input value={session.hari_tanggal} onChange={(e) => onUpdate('hari_tanggal', e.target.value)} className="border-b border-gray-400 bg-transparent px-1 font-semibold w-64" placeholder="..., tanggal ... bulan ... tahun 2026" />
-        , telah dilaksanakan Seminar Proposal Tesis bagi mahasiswa:
+        {`, ${cfg.reportIntro}:`}
       </p>
 
       <table className="w-full text-sm">
@@ -492,16 +508,16 @@ const BeritaAcaraTab = memo(function BeritaAcaraTab({
       <div className="space-y-2">
         <label className="flex items-start gap-3 p-3 border rounded-lg cursor-pointer hover:bg-green-50">
           <input type="radio" name="s2-decision" checked={session.decision === 'lulus_dengan_perbaikan'} onChange={() => onUpdate('decision', 'lulus_dengan_perbaikan')} className="mt-1" />
-          <span className="font-semibold">Proposal tesis dilanjutkan dengan perbaikan</span>
+          <span className="font-semibold">{cfg.decisionLabels.lulus_dengan_perbaikan}</span>
         </label>
         <label className="flex items-start gap-3 p-3 border rounded-lg cursor-pointer hover:bg-red-50">
           <input type="radio" name="s2-decision" checked={session.decision === 'tidak_lulus_mengulang'} onChange={() => onUpdate('decision', 'tidak_lulus_mengulang')} className="mt-1" />
-          <span className="font-semibold">Proposal tesis tidak diluluskan / Mengulang sidang</span>
+          <span className="font-semibold">{cfg.decisionLabels.tidak_lulus_mengulang}</span>
         </label>
         <p className="text-xs text-gray-500">*) Coret yang tidak perlu</p>
       </div>
 
-      <p className="italic text-sm text-justify">Demikian laporan seminar proposal tesis ini dibuat sebagai laporan selama seminar berlangsung untuk diketahui dan dipergunakan sebagaimana mestinya.</p>
+      <p className="italic text-sm text-justify">{cfg.reportClosing}</p>
 
       {/* TIM PENGUJI */}
       <div>
@@ -578,11 +594,11 @@ function AddPersonInline({ onAdd, existingRoles }: { onAdd: (role: string, name:
   );
 }
 
-// ─── PENILAIAN (7 criteria, 4 examiners) ─────────────────────
+// ─── PENILAIAN (rubric of the session's exam type, 4 examiners) ──
 const PenilaianTab = memo(function PenilaianTab({
-  session, person, role, scores, canEdit, onSaveScore, onSavePerson, isDosen, onUpdate,
+  session, person, role, scores, canEdit, onSaveScore, onSavePerson, isDosen, onUpdate, cfg, rubric,
 }: {
-  session: S2Session; person: S2SessionPerson; role: string; scores: (number | null)[]; canEdit: boolean; onSaveScore: (code: string, value: number | null) => void; onSavePerson: (id: string, f: 'display_name' | 'nip' | 'signature_path', v: string) => void; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void;
+  session: S2Session; person: S2SessionPerson; role: string; scores: (number | null)[]; canEdit: boolean; onSaveScore: (code: string, value: number | null) => void; onSavePerson: (id: string, f: 'display_name' | 'nip' | 'signature_path', v: string) => void; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void; cfg: S2ExamTypeConfig; rubric: S2Criterion[];
 }) {
   const label = S2_ROLE_LABELS[role as keyof typeof S2_ROLE_LABELS];
   const [local, setLocal] = useState(scores);
@@ -597,13 +613,13 @@ const PenilaianTab = memo(function PenilaianTab({
     onSaveScore(code, v);
   };
 
-  const total = calcTotalSkorXBobot(local, RUBRIC.map((c) => c.bobot));
+  const total = calcTotalSkorXBobot(local, rubric.map((c) => c.bobot));
   const nilai = calcNilaiAkhir(total);
   const grade = total > 0 ? calcGrade(nilai) : '';
 
   return (
     <div className="space-y-4">
-      <DocHeader title="Formulir Penilaian Seminar Proposal Tesis" semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
+      <DocHeader title={cfg.formTitle} semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
 
       <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-sm">
         <div className="flex"><span className="w-36">Nama Peserta</span><span className="w-4">:</span><span className="flex-1 border-b border-gray-400">{session.student_name}</span></div>
@@ -619,7 +635,7 @@ const PenilaianTab = memo(function PenilaianTab({
        <table className="template-table text-[15px] leading-snug">
         <thead><tr><th className="w-8">NO</th><th>PARAMETER PENILAIAN</th><th className="w-24">SKOR (1—4)</th><th className="w-14">BOBOT</th><th className="w-24">SKOR × BOBOT</th></tr></thead>
         <tbody>
-          {RUBRIC.map((c, i) => {
+          {rubric.map((c, i) => {
             const sb = local[i] !== null ? local[i]! * c.bobot : null;
             return (
               <tr key={c.code} className="avoid-break">
@@ -660,15 +676,15 @@ const PenilaianTab = memo(function PenilaianTab({
 });
 
 // ─── REKAPITULASI (S2 template) ──────────────────────────────
-function RekapNilaiTab({ session, people, scores, onUpdate, isDosen }: { session: S2Session; people: S2SessionPerson[]; scores: S2Score[]; onUpdate: (f: keyof S2Session, v: any) => void; isDosen: boolean }) {
-  const examiners = people.filter((p) => S2_EXAMINER_ROLES.includes(p.role));
+function RekapNilaiTab({ session, people, scores, onUpdate, isDosen, cfg, rubric }: { session: S2Session; people: S2SessionPerson[]; scores: S2Score[]; onUpdate: (f: keyof S2Session, v: any) => void; isDosen: boolean; cfg: S2ExamTypeConfig; rubric: S2Criterion[] }) {
+  const examiners = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role)));
   const nilaiPerExaminer = examiners.map((p) => {
-    const sc: (number | null)[] = [null, null, null, null, null, null, null];
+    const sc = emptyScores(rubric);
     scores.filter((s) => s.examiner_person_id === p.id).forEach((s) => {
-      const idx = RUBRIC.findIndex((c) => c.code === s.criterion_code);
+      const idx = rubric.findIndex((c) => c.code === s.criterion_code);
       if (idx >= 0) sc[idx] = s.score;
     });
-    const total = calcTotalSkorXBobot(sc, RUBRIC.map((c) => c.bobot));
+    const total = calcTotalSkorXBobot(sc, rubric.map((c) => c.bobot));
     return total > 0 ? calcNilaiAkhir(total) : null;
   });
 
@@ -678,7 +694,7 @@ function RekapNilaiTab({ session, people, scores, onUpdate, isDosen }: { session
 
   return (
     <div className="space-y-4">
-      <DocHeader title="Rekapitulasi Nilai Seminar Proposal Tesis" semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
+      <DocHeader title={cfg.rekapTitle} semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
 
       <table className="w-full text-sm">
         <tbody>
@@ -737,24 +753,22 @@ function RekapNilaiTab({ session, people, scores, onUpdate, isDosen }: { session
 
 function isStatic(v: any) { return v || ''; }
 
-// ─── DAFTAR HADIR (single tab: penguji + peserta + audiens) ──
-function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDosen, onUpdate }: {
+// ─── DAFTAR HADIR (penguji + peserta; audiens has its own tab) ──
+function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDosen, onUpdate, cfg }: {
   session: S2Session; people: S2SessionPerson[]; attendance: S2Attendance[];
   onSave: (entries: S2Attendance[], type: 'peserta' | 'audiens') => void; sessionId: string; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void;
+  cfg: S2ExamTypeConfig;
 }) {
-  const penguji = people.filter((p) => S2_EXAMINER_ROLES.includes(p.role) || p.role === 'pembimbing_1' || p.role === 'pembimbing_2');
+  const penguji = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role))).concat(
+    people.filter((p) => p.role === 'pembimbing_1' || p.role === 'pembimbing_2')
+  );
   const peserta = attendance.filter((a) => a.attendance_type === 'peserta');
-  const audiens = attendance.filter((a) => a.attendance_type === 'audiens');
 
   const [localPeserta, setLocalPeserta] = useState<S2Attendance[]>(peserta.length ? peserta : [{ id: '', session_id: sessionId, attendance_type: 'peserta', name: session.student_name, nim: session.student_nim, signature_path: null, notes: '', submitted_by: null, submitted_at: '', created_at: '', updated_at: '' }]);
-  const [localAudiens, setLocalAudiens] = useState<S2Attendance[]>(audiens);
 
   const updateP = (idx: number, f: 'name' | 'nim' | 'signature_path', v: string | null) => setLocalPeserta((prev) => prev.map((e, i) => i === idx ? { ...e, [f]: v } : e));
-  const updateA = (idx: number, f: 'name' | 'nim' | 'signature_path', v: string | null) => setLocalAudiens((prev) => prev.map((e, i) => i === idx ? { ...e, [f]: v } : e));
   const addP = () => setLocalPeserta((prev) => [...prev, { id: '', session_id: sessionId, attendance_type: 'peserta', name: '', nim: '', signature_path: null, notes: '', submitted_by: null, submitted_at: '', created_at: '', updated_at: '' }]);
-  const addA = () => setLocalAudiens((prev) => [...prev, { id: '', session_id: sessionId, attendance_type: 'audiens', name: '', nim: '', signature_path: null, notes: '', submitted_by: null, submitted_at: '', created_at: '', updated_at: '' }]);
   const removeP = (idx: number) => { const n = localPeserta.filter((_, i) => i !== idx); setLocalPeserta(n); onSave(n, 'peserta'); };
-  const removeA = (idx: number) => { const n = localAudiens.filter((_, i) => i !== idx); setLocalAudiens(n); onSave(n, 'audiens'); };
 
   const copyLink = () => {
     const url = `${window.location.origin}/s2/attendance/${session.public_attendance_token}`;
@@ -775,7 +789,7 @@ function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDose
 
       {/* Daftar Hadir Penguji */}
       <div>
-        <DocHeader title="Daftar Hadir Penguji Seminar Proposal Tesis" semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
+        <DocHeader title={cfg.hadirPengujiTitle} semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
         <table className="w-full text-sm"><tbody>
           <tr><td className="w-32">Nama Mahasiswa</td><td className="w-4">:</td><td>{session.student_name}</td></tr>
           <tr><td>NIM</td><td>:</td><td>{session.student_nim}</td></tr>
@@ -794,7 +808,7 @@ function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDose
 
       {/* Daftar Hadir Peserta */}
       <div>
-        <h2 className="font-bold text-center mb-2">Daftar Hadir Peserta Seminar Proposal Tesis</h2>
+        <h2 className="font-bold text-center mb-2">{cfg.hadirPesertaTitle}</h2>
         <table className="template-table text-[15px] leading-snug">
           <thead><tr><th className="w-8">NO</th><th>NAMA PESERTA</th><th className="w-24">NIM</th><th className="w-24">TANDA TANGAN</th><th className="w-16">KET</th></tr></thead>
           <tbody>
@@ -811,25 +825,114 @@ function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDose
         <button onClick={() => { addP(); }} className="no-print mt-2 px-3 py-1 bg-gray-100 border rounded text-sm hover:bg-gray-200 font-sans">+ Tambah baris peserta</button>
         <button onClick={() => onSave(localPeserta, 'peserta')} className="no-print ml-2 px-3 py-1 bg-green-800 text-white rounded text-sm hover:bg-green-700 font-sans">Simpan Peserta</button>
       </div>
+    </div>
+  );
+}
 
-      {/* Daftar Hadir Audiens */}
+// ─── DAFTAR HADIR AUDIENS (own document, as in the S1 sheets) ──
+// Students attending as audience. Same s2_attendance rows (attendance_type
+// 'audiens') as the public link /s2/attendance/[token], so entries made by
+// students through that link show up here and in Preview & PDF.
+function DaftarHadirAudiensTab({ session, people, attendance, onSave, isDosen, cfg }: {
+  session: S2Session; people: S2SessionPerson[]; attendance: S2Attendance[];
+  onSave: (entries: S2Attendance[]) => void; isDosen: boolean; cfg: S2ExamTypeConfig;
+}) {
+  const audiens = attendance.filter((a) => a.attendance_type === 'audiens');
+  const examiners = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role)));
+
+  const [local, setLocal] = useState<S2Attendance[]>(audiens);
+  // Server rows this tab has already shown, so saving never wipes an entry a
+  // student added through the public link after the tab was opened.
+  const seenIds = useRef(new Set(audiens.map((a) => a.id).filter(Boolean)));
+
+  const blankRow = (): S2Attendance => ({ id: '', session_id: session.id, attendance_type: 'audiens', name: '', nim: '', signature_path: null, notes: '', submitted_by: null, submitted_at: '', created_at: '', updated_at: '' });
+
+  const fetchServerAudiens = async (): Promise<S2Attendance[]> => {
+    const { data } = await supabase
+      .from('s2_attendance')
+      .select('*')
+      .eq('session_id', session.id)
+      .eq('attendance_type', 'audiens');
+    return (data || []) as S2Attendance[];
+  };
+
+  const save = async (rows: S2Attendance[]) => {
+    const mine = new Set(rows.map((a) => a.id).filter(Boolean));
+    const addedElsewhere = (await fetchServerAudiens()).filter((a) => !seenIds.current.has(a.id) && !mine.has(a.id));
+    const next = [...rows, ...addedElsewhere];
+    setLocal(next);
+    await onSave(next);
+    // saveAttendance rewrites the rows with new ids - re-sync what this tab has seen.
+    seenIds.current = new Set((await fetchServerAudiens()).map((a) => a.id));
+  };
+
+  const update = (idx: number, f: 'name' | 'nim' | 'signature_path', v: string | null) => setLocal((prev) => prev.map((e, i) => i === idx ? { ...e, [f]: v } : e));
+  const add = () => setLocal((prev) => [...prev, blankRow()]);
+  const remove = (idx: number) => { const n = local.filter((_, i) => i !== idx); setLocal(n); void save(n); };
+
+  const copyLink = () => {
+    const url = `${window.location.origin}/s2/attendance/${session.public_attendance_token}`;
+    navigator.clipboard.writeText(url).then(() => alert('Link Daftar Hadir disalin!\n\n' + url));
+  };
+
+  return (
+    <div className="space-y-6">
+      {isDosen && (
+        <div className="no-print p-3 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-green-900">Link Daftar Hadir untuk Mahasiswa</p>
+            <p className="text-xs text-green-700">Bagikan link ini ke mahasiswa audiens untuk mengisi daftar hadir sendiri (tanpa login); isian mereka muncul di tab ini.</p>
+          </div>
+          <button onClick={copyLink} className="bg-green-900 text-white px-4 py-2 rounded hover:bg-green-800 font-sans text-sm font-medium shrink-0">Salin Link</button>
+        </div>
+      )}
+
       <div>
-        <h2 className="font-bold text-center mb-2">Daftar Hadir Mahasiswa Sebagai Audiens</h2>
-        <table className="template-table text-[15px] leading-snug">
-          <thead><tr><th className="w-8">NO</th><th>NAMA MAHASISWA</th><th className="w-24">NIM</th><th className="w-24">TANDA TANGAN</th><th className="w-16">KET</th></tr></thead>
+        <DocHeader title={cfg.hadirAudiensTitle} semester={session.semester} academicYear={session.academic_year} />
+        <table className="w-full text-sm mt-4"><tbody>
+          <tr><td className="w-36">Tanggal Ujian</td><td className="w-4">:</td><td>{session.hari_tanggal || session.exam_date || '—'}</td></tr>
+          <tr><td>Tempat Ujian</td><td>:</td><td>{session.venue || '—'}</td></tr>
+          <tr><td>Nama Peserta</td><td>:</td><td>{session.student_name}</td></tr>
+          <tr><td>NIM Peserta</td><td>:</td><td>{session.student_nim}</td></tr>
+        </tbody></table>
+        <table className="template-table text-[15px] leading-snug mt-4">
+          <thead><tr><th className="w-8">NO</th><th>NAMA MAHASISWA</th><th className="w-28">NIM</th><th className="w-24">TANDA TANGAN</th><th className="w-16">KET</th></tr></thead>
           <tbody>
-            {localAudiens.map((a, i) => (
+            {local.length === 0 && (
+              <tr><td className="text-center text-gray-400">1.</td><td colSpan={4} className="text-center text-gray-400 italic">Belum ada audiens — tambah baris di bawah atau bagikan link daftar hadir.</td></tr>
+            )}
+            {local.map((a, i) => (
               <tr key={i}><td className="text-center">{i + 1}.</td>
-                <td><input value={a.name} onChange={(e) => updateA(i, 'name', e.target.value)} className="w-full bg-transparent" placeholder="Nama mahasiswa" /></td>
-                <td><input value={a.nim} onChange={(e) => updateA(i, 'nim', e.target.value)} className="w-full bg-transparent" placeholder="NIM" /></td>
-                <td className="text-center align-middle"><S2SignatureUpload value={a.signature_path} onChange={(v) => updateA(i, 'signature_path', v)} label="Audiens" /></td>
-                <td className="text-center">{localAudiens.length > 0 && <button onClick={() => removeA(i)} className="no-print text-red-500 text-xs">✕</button>}</td>
+                <td><input value={a.name} onChange={(e) => update(i, 'name', e.target.value)} className="w-full bg-transparent" placeholder="Nama mahasiswa" /></td>
+                <td><input value={a.nim} onChange={(e) => update(i, 'nim', e.target.value)} className="w-full bg-transparent" placeholder="NIM" /></td>
+                <td className="text-center align-middle"><S2SignatureUpload value={a.signature_path} onChange={(v) => update(i, 'signature_path', v)} label="Audiens" /></td>
+                <td className="text-center"><button onClick={() => remove(i)} className="no-print text-red-500 text-xs">✕</button></td>
               </tr>
             ))}
           </tbody>
         </table>
-        <button onClick={() => { addA(); }} className="no-print mt-2 px-3 py-1 bg-gray-100 border rounded text-sm hover:bg-gray-200 font-sans">+ Tambah baris audiens</button>
-        <button onClick={() => onSave(localAudiens, 'audiens')} className="no-print ml-2 px-3 py-1 bg-green-800 text-white rounded text-sm hover:bg-green-700 font-sans">Simpan Audiens</button>
+        <button onClick={add} className="no-print mt-2 px-3 py-1 bg-gray-100 border rounded text-sm hover:bg-gray-200 font-sans">+ Tambah baris audiens</button>
+        <button onClick={() => { void save(local); }} className="no-print ml-2 px-3 py-1 bg-green-800 text-white rounded text-sm hover:bg-green-700 font-sans">Simpan Audiens</button>
+      </div>
+
+      <div className="avoid-break">
+        <p>Jakarta, {session.tanggal_ba || '______________'}</p>
+        <p className="mt-2 font-semibold">Tanda Tangan</p>
+        <div className="space-y-2">
+          {examiners.map((p, i) => (
+            <div key={p.id} className="flex items-center gap-2 text-sm">
+              <span className="w-48 shrink-0">{i + 1}. {S2_ROLE_LABELS[p.role as keyof typeof S2_ROLE_LABELS]}</span>
+              <span className="flex-1 border-b border-black">{p.display_name || '…………………………………..'}</span>
+              <span className="w-24 text-center">
+                {p.signature_path ? (
+                  <img src={p.signature_path} alt="TTD" className="max-h-12 max-w-24 object-contain mx-auto" />
+                ) : (
+                  <span className="text-gray-300 text-xs">(—)</span>
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -842,6 +945,8 @@ function S2Preview({
   scores,
   attendance,
   onUpdate,
+  cfg,
+  rubric,
   previewHeaderDividerAfterKop = true,
 }: {
   session: S2Session;
@@ -849,9 +954,11 @@ function S2Preview({
   scores: S2Score[];
   attendance: S2Attendance[];
   onUpdate: (f: keyof S2Session, v: any) => void;
+  cfg: S2ExamTypeConfig;
+  rubric: S2Criterion[];
   previewHeaderDividerAfterKop?: boolean;
 }) {
-  const examiners = people.filter((p) => S2_EXAMINER_ROLES.includes(p.role));
+  const examiners = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role)));
   const penguji = examiners.concat(
     people.filter((p) => p.role === 'pembimbing_1' || p.role === 'pembimbing_2')
   );
@@ -859,12 +966,12 @@ function S2Preview({
   const audiens = attendance.filter((a) => a.attendance_type === 'audiens');
 
   const getExaminerScores = (pid: string) => {
-    const sc: (number | null)[] = [null, null, null, null, null, null, null];
+    const sc = emptyScores(rubric);
 
     scores
       .filter((s) => s.examiner_person_id === pid)
       .forEach((s) => {
-        const idx = RUBRIC.findIndex((c) => c.code === s.criterion_code);
+        const idx = rubric.findIndex((c) => c.code === s.criterion_code);
         if (idx >= 0) sc[idx] = s.score;
       });
 
@@ -990,7 +1097,7 @@ function S2Preview({
       </thead>
 
       <tbody>
-        {RUBRIC.map((criterion, rubricIndex) => {
+        {rubric.map((criterion, rubricIndex) => {
           const score = examinerScores[rubricIndex];
           const scoreTimesWeight = score !== null ? score * criterion.bobot : null;
 
@@ -1224,13 +1331,12 @@ function S2Preview({
         className="print-area space-y-10 bg-white p-8 md:p-12 print:space-y-0 print:p-0"
         style={{ fontFamily: "'Times New Roman', Georgia, serif" }}
       >
-        {/* ===== LAPORAN SEMINAR PROPOSAL TESIS ===== */}
+        {/* ===== LAPORAN (Berita Acara) ===== */}
         <section className="s2-report-page">
-          {renderPreviewDocHeader('Laporan Seminar Proposal Tesis')}
+          {renderPreviewDocHeader(cfg.reportTitle)}
 
           <p className="text-justify">
-            Pada hari ini {session.hari_tanggal || '______________'}, telah dilaksanakan
-            Seminar Proposal Tesis bagi mahasiswa:
+            Pada hari ini {session.hari_tanggal || '______________'}, {cfg.reportIntro}:
           </p>
 
           <table className="w-full">
@@ -1267,20 +1373,17 @@ function S2Preview({
 
           <p className="mt-3">
             <span className="ml-4">
-              {session.decision === 'lulus_dengan_perbaikan' ? '✓' : '○'} Proposal tesis
-              dilanjutkan dengan perbaikan
+              {session.decision === 'lulus_dengan_perbaikan' ? '✓' : '○'}{' '}
+              {cfg.decisionLabels.lulus_dengan_perbaikan}
             </span>
             <br />
             <span className="ml-4">
-              {session.decision === 'tidak_lulus_mengulang' ? '✓' : '○'} Proposal tesis
-              tidak diluluskan / Mengulang sidang
+              {session.decision === 'tidak_lulus_mengulang' ? '✓' : '○'}{' '}
+              {cfg.decisionLabels.tidak_lulus_mengulang}
             </span>
           </p>
 
-          <p className="mt-3 text-justify text-sm italic">
-            Demikian laporan seminar proposal tesis ini dibuat sebagai laporan selama seminar
-            berlangsung untuk diketahui dan dipergunakan sebagaimana mestinya.
-          </p>
+          <p className="mt-3 text-justify text-sm italic">{cfg.reportClosing}</p>
 
           <div className="mt-5">
             <h3 className="text-center font-bold">TIM PENGUJI</h3>
@@ -1346,7 +1449,7 @@ function S2Preview({
           const examinerScores = getExaminerScores(person.id);
           const total = calcTotalSkorXBobot(
             examinerScores,
-            RUBRIC.map((criterion) => criterion.bobot)
+            rubric.map((criterion) => criterion.bobot)
           );
           const nilai = total > 0 ? calcNilaiAkhir(total) : 0;
           const grade = total > 0 ? calcGrade(nilai) : '';
@@ -1354,7 +1457,7 @@ function S2Preview({
           return (
             <section key={person.id} className="s2-examiner-form">
               <div className="s2-form-intro">
-                {renderPreviewDocHeader('Formulir Penilaian Seminar Proposal Tesis')}
+                {renderPreviewDocHeader(cfg.formTitle)}
                 {renderPenilaianHeaderTable(person)}
               </div>
 
@@ -1372,7 +1475,7 @@ function S2Preview({
 
         {/* ===== REKAPITULASI ===== */}
         <section className="s2-rekap-page">
-          {renderPreviewDocHeader('Rekapitulasi Nilai Seminar Proposal Tesis')}
+          {renderPreviewDocHeader(cfg.rekapTitle)}
 
           <table className="template-table mt-2 text-sm">
             <thead>
@@ -1397,7 +1500,7 @@ function S2Preview({
                   const examinerScores = getExaminerScores(person.id);
                   const total = calcTotalSkorXBobot(
                     examinerScores,
-                    RUBRIC.map((criterion) => criterion.bobot)
+                    rubric.map((criterion) => criterion.bobot)
                   );
                   const finalScore = total > 0 ? calcNilaiAkhir(total) : null;
 
@@ -1417,7 +1520,7 @@ function S2Preview({
                         const examinerScores = getExaminerScores(person.id);
                         const total = calcTotalSkorXBobot(
                           examinerScores,
-                          RUBRIC.map((criterion) => criterion.bobot)
+                          rubric.map((criterion) => criterion.bobot)
                         );
                         return total > 0 ? calcNilaiAkhir(total) : null;
                       })
@@ -1435,7 +1538,7 @@ function S2Preview({
                         const examinerScores = getExaminerScores(person.id);
                         const total = calcTotalSkorXBobot(
                           examinerScores,
-                          RUBRIC.map((criterion) => criterion.bobot)
+                          rubric.map((criterion) => criterion.bobot)
                         );
                         return total > 0 ? calcNilaiAkhir(total) : null;
                       })
@@ -1475,9 +1578,9 @@ function S2Preview({
           ))}
         </section>
 
-        {/* ===== DAFTAR HADIR ===== */}
+        {/* ===== DAFTAR HADIR (penguji + peserta) ===== */}
         <section className="s2-daftar-hadir-page">
-          {renderPreviewDocHeader('Daftar Hadir Seminar Proposal Tesis')}
+          {renderPreviewDocHeader(cfg.hadirTitle)}
 
           <table className="w-full text-sm">
             <tbody>
@@ -1579,10 +1682,38 @@ function S2Preview({
               ))}
             </tbody>
           </table>
+        </section>
 
-          {/* Daftar Hadir Audiens */}
-          <h2 className="mt-4 font-bold text-center">DAFTAR HADIR MAHASISWA SEBAGAI AUDIENS</h2>
-          <table className="template-table mt-1 text-[11px]">
+        {/* ===== DAFTAR HADIR AUDIENS (own page, as in the S1 sheets) ===== */}
+        <section className="s2-daftar-hadir-page">
+          {renderPreviewDocHeader(cfg.hadirAudiensTitle)}
+
+          <table className="w-full text-sm">
+            <tbody>
+              <tr>
+                <td className="w-32">Tanggal Ujian</td>
+                <td className="w-4">:</td>
+                <td>{session.hari_tanggal || session.exam_date || '______________'}</td>
+              </tr>
+              <tr>
+                <td>Tempat Ujian</td>
+                <td>:</td>
+                <td>{session.venue || '______________'}</td>
+              </tr>
+              <tr>
+                <td>Nama Peserta</td>
+                <td>:</td>
+                <td>{session.student_name}</td>
+              </tr>
+              <tr>
+                <td>NIM Peserta</td>
+                <td>:</td>
+                <td>{session.student_nim}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <table className="template-table mt-4 text-[11px]">
             <thead>
               <tr>
                 <th className="w-8">NO</th>
@@ -1620,6 +1751,32 @@ function S2Preview({
               ))}
             </tbody>
           </table>
+
+          <div className="mt-6 break-inside-avoid">
+            <p>Jakarta, {session.tanggal_ba || '______________'}</p>
+            <p className="mt-2 font-semibold">Tanda Tangan</p>
+            {examiners.map((person, i) => (
+              <div key={person.id} className="mt-1 flex items-center gap-2">
+                <span className="w-48 shrink-0">
+                  {i + 1}. {S2_ROLE_LABELS[person.role as keyof typeof S2_ROLE_LABELS]}
+                </span>
+                <span className="flex-1 border-b border-black">
+                  {person.display_name || '…………………………………..'}
+                </span>
+                <span className="w-24 text-center">
+                  {person.signature_path ? (
+                    <img
+                      src={person.signature_path}
+                      alt="TTD"
+                      className="mx-auto max-h-10 max-w-24 object-contain"
+                    />
+                  ) : (
+                    <span className="text-xs text-gray-300">(—)</span>
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
         </section>
       </div>
     </div>

@@ -21,7 +21,7 @@ export async function GET(request: Request) {
   const supabase = getClient()
   const { data: session, error } = await supabase
     .from('s2_sessions')
-    .select('id, student_name, student_nim, specialization, hari_tanggal, semester, ta')
+    .select('id, exam_type, student_name, student_nim, specialization, hari_tanggal, semester, ta')
     .eq('public_attendance_token', token)
     .single()
 
