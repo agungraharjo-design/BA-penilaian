@@ -9,6 +9,12 @@
 //
 // Detail wording follows the form (letter prefixes a./b./c. removed, as in the
 // proposal rubric; the app renders details as its own list).
+//
+// Eight details per form differ from the workbook on purpose: its sheets still
+// carry wording copied from the proposal form for work that is already done at
+// these stages ("Proposal tesis", "rancangan ...", "Menyiapkan ...", "laporan /
+// materi proposal penelitian"). They were corrected for the app (2026-12-05);
+// the proposal form itself is unaffected.
 
 import type { S2Criterion } from './rubric-proposal';
 
@@ -74,11 +80,11 @@ export const S2_HASIL_RUBRIC_V1: S2Criterion[] = [
     step: 0.01,
     details: [
       'Merumuskan desain penelitian sesuai dengan pertanyaan penelitian',
-      'Menyusun rancangan prosedur pengambilan sampel (pemilihan populasi, kriteria sampel, pemilihan sampel)',
-      'Menyusun rancangan prosedur pengumpulan data (perizinan, lokasi)',
-      'Menyusun dan mengembangkan rancangan instrument penelitian',
+      'Menyusun prosedur pengambilan sampel (pemilihan populasi, kriteria sampel, pemilihan sampel)',
+      'Menyusun prosedur pengumpulan data (perizinan, lokasi)',
+      'Menyusun dan mengembangkan instrument penelitian',
       'Menyusun Definisi Operasional penelitian',
-      'Menyiapkan perangkat dan cara analisis data',
+      'Menyajikan perangkat dan cara analisis data',
       'Menyajikan kerangka konsep dan hipotesis',
       'Menjelaskan prinsip etik dalam proses penelitian',
     ],
@@ -130,8 +136,8 @@ export const S2_HASIL_RUBRIC_V1: S2Criterion[] = [
     minScore: 1,
     step: 0.01,
     details: [
-      'Melampirkan linimasa pengerjaan Proposal tesis (time schedule)',
-      'Melampirkan rancangan instrumen penelitian',
+      'Melampirkan linimasa pengerjaan tesis (time schedule)',
+      'Melampirkan instrumen penelitian',
       'Melampirkan surat lolos kaji etik',
       'Melampirkan dokumen perizinan',
       'Melampirkan dokumentasi foto pelaksanaan penelitian',
@@ -146,13 +152,13 @@ export const S2_HASIL_RUBRIC_V1: S2Criterion[] = [
     minScore: 1,
     step: 0.01,
     details: [
-      'Menyajikan laporan proposal penelitian dalam waktu 10—15 menit',
+      'Menyajikan laporan hasil penelitian dalam waktu 10—15 menit',
       'Menggunakan bahan tayang yang menarik dan informatif',
       'Melakukan presentasi dengan suara dan intonasi yang jelas',
       'Menggunakan bahasa yang baku/formal',
       'Menunjukkan sikap yang baik dalam melakukan presentasi dan merespons masukan',
       'Menunjukkan kemampuan argumentasi yang baik',
-      'Menguasai materi proposal penelitian',
+      'Menguasai materi hasil penelitian',
     ],
   },
 ];
@@ -221,11 +227,11 @@ export const S2_SIDANG_RUBRIC_V1: S2Criterion[] = [
     step: 0.01,
     details: [
       'Merumuskan desain penelitian sesuai dengan pertanyaan penelitian',
-      'Menyusun rancangan prosedur pengambilan sampel (pemilihan populasi, kriteria sampel, pemilihan sampel)',
-      'Menyusun rancangan prosedur pengumpulan data (perizinan, lokasi)',
-      'Menyusun dan mengembangkan rancangan instrument penelitian',
+      'Menyusun prosedur pengambilan sampel (pemilihan populasi, kriteria sampel, pemilihan sampel)',
+      'Menyusun prosedur pengumpulan data (perizinan, lokasi)',
+      'Menyusun dan mengembangkan instrument penelitian',
       'Menyusun Definisi Operasional penelitian',
-      'Menyiapkan perangkat dan cara analisis data',
+      'Menyajikan perangkat dan cara analisis data',
       'Menyajikan kerangka konsep dan hipotesis',
       'Menjelaskan prinsip etik dalam proses penelitian',
     ],
@@ -277,8 +283,8 @@ export const S2_SIDANG_RUBRIC_V1: S2Criterion[] = [
     minScore: 1,
     step: 0.01,
     details: [
-      'Melampirkan linimasa pengerjaan Proposal tesis (time schedule)',
-      'Melampirkan rancangan instrumen penelitian',
+      'Melampirkan linimasa pengerjaan tesis (time schedule)',
+      'Melampirkan instrumen penelitian',
       'Melampirkan surat lolos kaji etik',
       'Melampirkan dokumen perizinan',
       'Melampirkan dokumentasi foto pelaksanaan penelitian',
@@ -293,13 +299,13 @@ export const S2_SIDANG_RUBRIC_V1: S2Criterion[] = [
     minScore: 1,
     step: 0.01,
     details: [
-      'Menyajikan laporan proposal penelitian dalam waktu 10—15 menit',
+      'Menyajikan laporan hasil seminar tesis dalam waktu 10—15 menit',
       'Menggunakan bahan tayang yang menarik dan informatif',
       'Melakukan presentasi dengan suara dan intonasi yang jelas',
       'Menggunakan bahasa yang baku/formal',
       'Menunjukkan sikap yang baik dalam melakukan presentasi dan merespons masukan',
       'Menunjukkan kemampuan argumentasi yang baik',
-      'Menguasai materi proposal penelitian',
+      'Menguasai materi hasil seminar tesis',
     ],
   },
 ];
