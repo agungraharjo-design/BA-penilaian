@@ -18,6 +18,8 @@ import {
   S2_ROLE_LABELS,
 } from '@/types/s2';
 import type { S2Criterion } from '@/lib/s2/rubric-proposal';
+import { S2_SCORE_MAX, S2_SCORE_MIN } from '@/lib/s2/rubric-proposal';
+import { getS2BandLevels, s2BandIndex, S2_BANDS } from '@/lib/s2/bands';
 import {
   getS2ExamTypeConfig,
   getS2Rubric,
@@ -44,6 +46,13 @@ type Tab =
 
 // One null slot per rubric criterion (7 for proposal, 10 for hasil/sidang).
 const emptyScores = (rubric: S2Criterion[]): (number | null)[] => rubric.map(() => null);
+
+// What the scoring dialog saves for one parameter of one examiner.
+interface S2RubricDraft {
+  code: string;
+  score: number | null;
+  note: string;
+}
 
 const S2_KOORDINATOR_NAME = 'Dr. Apriningsih, S.K.M., M.K.M.';
 const S2_KOORDINATOR_NIP = '197604102021212009';
@@ -110,6 +119,8 @@ export default function S2SessionDetailPage() {
 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>(isDosen ? 'berita-acara' : 'daftar-hadir');
+  // Examiner role whose scoring dialog is open (null = closed).
+  const [dialogRole, setDialogRole] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<'live' | 'saving' | 'offline'>('live');
 
   const sessionRef = useRef<S2Session | null>(null);
@@ -262,15 +273,23 @@ export default function S2SessionDetailPage() {
     return matched.length ? matched : null;
   })();
 
-  function getExaminerScores(personId: string): (number | null)[] {
-    const out = emptyScores(rubric);
+  // Stored score and note of one examiner, one entry per rubric criterion.
+  function getExaminerEntries(personId: string): { score: number | null; note: string }[] {
+    const out = rubric.map(() => ({ score: null as number | null, note: '' }));
     scores
       .filter((sc) => sc.examiner_person_id === personId)
       .forEach((sc) => {
         const idx = rubric.findIndex((c) => c.code === sc.criterion_code);
-        if (idx >= 0) out[idx] = sc.score;
+        if (idx >= 0) {
+          out[idx].score = sc.score;
+          out[idx].note = sc.notes || '';
+        }
       });
     return out;
+  }
+
+  function getExaminerScores(personId: string): (number | null)[] {
+    return getExaminerEntries(personId).map((e) => e.score);
   }
 
   function canEditExaminer(role: string): boolean {
@@ -280,23 +299,41 @@ export default function S2SessionDetailPage() {
     return allowedExaminerRoles.includes(role);
   }
 
-  async function saveScore(examinerPersonId: string, criterionCode: string, score: number | null) {
-    const criterion = rubric.find((c) => c.code === criterionCode)!;
+  // Saves one examiner's whole rubric from the scoring dialog (S1 pattern:
+  // one save for every parameter). Parameters left without a score are
+  // removed; only this examiner's rows of this session are touched.
+  async function saveRubric(examinerPersonId: string, drafts: S2RubricDraft[]): Promise<boolean> {
+    const rows = drafts
+      .filter((d) => d.score !== null)
+      .map((d) => {
+        const criterion = rubric.find((c) => c.code === d.code)!;
+        return {
+          session_id: sessionId,
+          examiner_person_id: examinerPersonId,
+          criterion_code: d.code,
+          criterion_label_snapshot: criterion.label,
+          weight_snapshot: criterion.bobot,
+          score: d.score,
+          notes: d.note.trim(),
+        };
+      });
+    const clearedCodes = drafts.filter((d) => d.score === null).map((d) => d.code);
+
     setSyncStatus('saving');
-    const { error } = await supabase.from('s2_scores').upsert(
-      {
-        session_id: sessionId,
-        examiner_person_id: examinerPersonId,
-        criterion_code: criterionCode,
-        criterion_label_snapshot: criterion.label,
-        weight_snapshot: criterion.bobot,
-        score,
-      },
-      { onConflict: 'session_id,examiner_person_id,criterion_code' }
-    );
+    const upRes = rows.length
+      ? await supabase.from('s2_scores').upsert(rows, { onConflict: 'session_id,examiner_person_id,criterion_code' })
+      : { error: null };
+    const delRes = clearedCodes.length
+      ? await supabase.from('s2_scores').delete()
+          .eq('session_id', sessionId).eq('examiner_person_id', examinerPersonId).in('criterion_code', clearedCodes)
+      : { error: null };
+    const error = upRes.error || delRes.error;
+    if (error) console.error(error);
+
     const { data } = await supabase.from('s2_scores').select('*').eq('session_id', sessionId);
     if (data) { setScores(data as S2Score[]); }
     setSyncStatus(error ? 'offline' : 'live');
+    return !error;
   }
 
   async function savePerson(personId: string, field: 'display_name' | 'nip' | 'signature_path', value: string) {
@@ -340,21 +377,6 @@ export default function S2SessionDetailPage() {
     else { setPeople((prev) => prev.filter((p) => p.id !== personId)); }
   }
 
-  async function saveAttendance(entries: S2Attendance[], type: 'peserta' | 'audiens') {
-    setSyncStatus('saving');
-    await supabase.from('s2_attendance').delete().eq('session_id', sessionId).eq('attendance_type', type);
-    if (entries.length > 0) {
-      const toInsert = entries.map((e) => ({
-        session_id: sessionId, attendance_type: type, name: e.name, nim: e.nim || '', signature_path: e.signature_path || null, notes: e.notes || '',
-      }));
-      const { error } = await supabase.from('s2_attendance').insert(toInsert);
-      if (error) { setSyncStatus('offline'); console.error(error); return; }
-    }
-    const { data } = await supabase.from('s2_attendance').select('*').eq('session_id', sessionId);
-    if (data) setAttendance(data as S2Attendance[]);
-    setSyncStatus('live');
-  }
-
   if (loading) return <div className="flex items-center justify-center min-h-[60vh] text-gray-500 font-serif text-lg">Memuat data sesi...</div>;
   if (!session) return (
     <div className="flex flex-col items-center justify-center min-h-[60vh] text-red-500 font-serif text-lg gap-4">
@@ -386,6 +408,8 @@ export default function S2SessionDetailPage() {
   });
 
   const personByRole = (role: string) => people.find((p) => p.role === role) || null;
+  // The examiner whose scoring dialog is open (role is one of S2_EXAMINER_ROLES).
+  const dialogPerson = dialogRole ? personByRole(dialogRole) : null;
 
   return (
     <div className="max-w-5xl mx-auto p-4 font-serif">
@@ -424,18 +448,27 @@ export default function S2SessionDetailPage() {
           if (activeTab !== `penilaian-${role}`) return null;
           const person = personByRole(role);
           if (!person) return <div key={role} className="text-amber-600">Penguji untuk peran ini belum ditambahkan di Berita Acara.</div>;
-          return <PenilaianTab key={role} session={session} person={person} role={role} scores={getExaminerScores(person.id)} canEdit={canEditExaminer(role)} onSaveScore={(code, val) => saveScore(person.id, code, val)} onSavePerson={savePerson} isDosen={isDosen} onUpdate={updateSessionField} cfg={cfg} rubric={rubric} />;
+          return <PenilaianTab key={role} session={session} person={person} role={role} scores={getExaminerScores(person.id)} canEdit={canEditExaminer(role)} onOpen={() => setDialogRole(role)} onSavePerson={savePerson} isDosen={isDosen} onUpdate={updateSessionField} cfg={cfg} rubric={rubric} />;
         })}
         {activeTab === 'rekap-nilai' && (
           <RekapNilaiTab session={session} people={people} scores={scores} onUpdate={updateSessionField} isDosen={isDosen} cfg={cfg} rubric={rubric} />
         )}
         {activeTab === 'daftar-hadir' && (
-          <DaftarHadirTab session={session} people={people} attendance={attendance} onSave={(entries, type) => saveAttendance(entries, type)} sessionId={sessionId} isDosen={isDosen} onUpdate={updateSessionField} cfg={cfg} />
+          <DaftarHadirTab session={session} people={people} isDosen={isDosen} onUpdate={updateSessionField} cfg={cfg} />
         )}
         {activeTab === 'preview' && (
           <S2Preview session={session} people={people} scores={scores} attendance={attendance} onUpdate={updateSessionField} cfg={cfg} rubric={rubric} />
         )}
       </div>
+
+      {dialogPerson && (
+        <S2RubricDialog
+          role={dialogPerson.role} cfg={cfg} rubric={rubric}
+          entries={getExaminerEntries(dialogPerson.id)} canEdit={canEditExaminer(dialogPerson.role)}
+          onClose={() => setDialogRole(null)}
+          onSave={(d) => saveRubric(dialogPerson.id, d)}
+        />
+      )}
     </div>
   );
 }
@@ -590,27 +623,18 @@ function AddPersonInline({ onAdd, existingRoles }: { onAdd: (role: string, name:
 }
 
 // ─── PENILAIAN (rubric of the session's exam type, 4 examiners) ──
+// Read-only form (S1 pattern): scores are entered in the scoring dialog.
 const PenilaianTab = memo(function PenilaianTab({
-  session, person, role, scores, canEdit, onSaveScore, onSavePerson, isDosen, onUpdate, cfg, rubric,
+  session, person, role, scores, canEdit, onOpen, onSavePerson, isDosen, onUpdate, cfg, rubric,
 }: {
-  session: S2Session; person: S2SessionPerson; role: string; scores: (number | null)[]; canEdit: boolean; onSaveScore: (code: string, value: number | null) => void; onSavePerson: (id: string, f: 'display_name' | 'nip' | 'signature_path', v: string) => void; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void; cfg: S2ExamTypeConfig; rubric: S2Criterion[];
+  session: S2Session; person: S2SessionPerson; role: string; scores: (number | null)[]; canEdit: boolean; onOpen: () => void; onSavePerson: (id: string, f: 'display_name' | 'nip' | 'signature_path', v: string) => void; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void; cfg: S2ExamTypeConfig; rubric: S2Criterion[];
 }) {
   const label = S2_ROLE_LABELS[role as keyof typeof S2_ROLE_LABELS];
-  const [local, setLocal] = useState(scores);
-  useEffect(() => { setLocal(scores); }, [scores]);
 
-  const setScore = (idx: number, code: string, value: string) => {
-    if (value === '') { setLocal((prev) => { const n = [...prev]; n[idx] = null; return n; }); onSaveScore(code, null); return; }
-    const num = Number(value);
-    if (isNaN(num)) return;
-    const v = Math.min(4, Math.max(1, Math.round(num * 100) / 100));
-    setLocal((prev) => { const n = [...prev]; n[idx] = v; return n; });
-    onSaveScore(code, v);
-  };
-
-  const total = calcTotalSkorXBobot(local, rubric.map((c) => c.bobot));
+  const total = calcTotalSkorXBobot(scores, rubric.map((c) => c.bobot));
   const nilai = calcNilaiAkhir(total);
   const grade = total > 0 ? calcGrade(nilai) : '';
+  const answered = scores.filter((s) => s !== null).length;
 
   return (
     <div className="space-y-4">
@@ -627,22 +651,35 @@ const PenilaianTab = memo(function PenilaianTab({
       <div className="flex"><span className="w-36">Peminatan</span><span className="w-4">:</span><span className="flex-1 border-b border-gray-400">{session.specialization}</span></div>
       <div className="flex"><span className="w-36">Judul Tesis</span><span className="w-4">:</span><span className="flex-1 border-b border-gray-400">{session.thesis_title}</span></div>
 
+      <div className="no-print flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <p className="text-sm text-gray-600 font-sans">
+            Kelengkapan: <span className="font-semibold">{answered}/{rubric.length}</span> parameter
+          </p>
+          <p className="text-lg font-bold">
+            Nilai Akhir: <span className={total > 0 ? 'text-green-800' : 'text-gray-300'}>{total > 0 ? nilai.toFixed(2) : '—'}</span>
+            <span className="text-gray-400 text-sm font-sans"> / 100</span>
+          </p>
+        </div>
+        {canEdit && (
+          <button onClick={onOpen} className="bg-green-900 text-white px-4 py-2 rounded-lg hover:bg-green-800 font-sans text-sm font-medium">
+            {answered > 0 ? 'Ubah Penilaian' : 'Isi Penilaian'}
+          </button>
+        )}
+      </div>
+
        <table className="template-table text-[15px] leading-snug">
         <thead><tr><th className="w-8">NO</th><th>PARAMETER PENILAIAN</th><th className="w-24">SKOR (1—4)</th><th className="w-14">BOBOT</th><th className="w-24">SKOR × BOBOT</th></tr></thead>
         <tbody>
           {rubric.map((c, i) => {
-            const sb = local[i] !== null ? local[i]! * c.bobot : null;
+            const sb = scores[i] !== null ? scores[i]! * c.bobot : null;
             return (
               <tr key={c.code} className="avoid-break">
                 <td className="text-center align-top">{i + 1}.</td>
                 <td className="text-xs leading-snug py-1.5"><div className="font-semibold">{c.label}</div><div className="whitespace-pre-line text-[11px] text-gray-700">{c.details.join('\n')}</div></td>
-                <td className="text-center">
-                  {canEdit ? (
-                    <input type="number" min={1} max={4} step="0.01" value={local[i] ?? ''} onChange={(e) => setScore(i, c.code, e.target.value)} className="w-16 text-center border border-gray-300 rounded px-1 py-1" />
-                  ) : <span>{local[i] ?? ''}</span>}
-                </td>
-                <td className="text-center">{c.bobot}</td>
-                <td className="text-center font-semibold">{sb !== null ? sb : ''}</td>
+                <td className="text-center align-top">{scores[i] ?? ''}</td>
+                <td className="text-center align-top">{c.bobot}</td>
+                <td className="text-center align-top font-semibold">{sb !== null ? sb : ''}</td>
               </tr>
             );
           })}
@@ -669,6 +706,165 @@ const PenilaianTab = memo(function PenilaianTab({
     </div>
   );
 });
+
+// ─── SCORING DIALOG (S1 pattern) ─────────────────────────────
+// One card per rubric parameter: the criteria of the form, the four Petunjuk
+// bands as radio options, an input to refine the score inside the range and
+// an optional note. "Simpan" stores every parameter at once.
+function S2RubricDialog({
+  role, cfg, rubric, entries, canEdit, onClose, onSave,
+}: {
+  role: string; cfg: S2ExamTypeConfig; rubric: S2Criterion[];
+  entries: { score: number | null; note: string }[];
+  canEdit: boolean; onClose: () => void;
+  onSave: (d: S2RubricDraft[]) => Promise<boolean>;
+}) {
+  const label = S2_ROLE_LABELS[role as keyof typeof S2_ROLE_LABELS];
+  const [drafts, setDrafts] = useState<Record<string, { score: number | null; note: string }>>(() => {
+    const init: Record<string, { score: number | null; note: string }> = {};
+    rubric.forEach((c, i) => {
+      init[c.code] = { score: entries[i]?.score ?? null, note: entries[i]?.note || '' };
+    });
+    return init;
+  });
+  const [saving, setSaving] = useState(false);
+  const [changed, setChanged] = useState(false);
+
+  const setScore = (code: string, score: number | null) => {
+    setDrafts((p) => ({ ...p, [code]: { ...(p[code] || { note: '' }), score } }));
+    setChanged(true);
+  };
+  const setNote = (code: string, note: string) => {
+    setDrafts((p) => ({ ...p, [code]: { ...(p[code] || { score: null }), note } }));
+    setChanged(true);
+  };
+
+  const scores = rubric.map((c) => drafts[c.code]?.score ?? null);
+  const completed = scores.filter((s) => s !== null).length;
+  const total = calcTotalSkorXBobot(scores, rubric.map((c) => c.bobot));
+
+  const close = () => { if (!changed || confirm('Ada perubahan yang belum disimpan. Batalkan?')) onClose(); };
+
+  const doSave = async () => {
+    const noteNoScore = rubric.filter((c) => (drafts[c.code]?.note || '').trim() !== '' && drafts[c.code]?.score == null);
+    if (completed === 0) {
+      alert('Isi minimal satu skor parameter sebelum menyimpan.');
+      return;
+    }
+    if (noteNoScore.length > 0) {
+      alert('Catatan hanya tersimpan jika skor parameter diisi. Isi skor terlebih dahulu untuk:\n- '
+        + noteNoScore.map((c) => c.label).join('\n- '));
+      return;
+    }
+    setSaving(true);
+    const ok = await onSave(rubric.map((c) => ({ code: c.code, score: drafts[c.code]?.score ?? null, note: drafts[c.code]?.note || '' })));
+    setSaving(false);
+    if (ok) onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 no-print" role="dialog" aria-modal="true" aria-label={`Formulir penilaian ${label}`}>
+      <div className="absolute inset-0 bg-black/40" onClick={close} />
+      <div className="relative bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
+        <div className="sticky top-0 bg-green-900 text-white px-5 py-4 rounded-t-xl">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold uppercase">{cfg.formTitle} — {label}</p>
+              <p className="text-xs text-green-100 mt-0.5">
+                Skor per parameter mengikuti Petunjuk Penilaian ({S2_BANDS.map((b) => b.range).join(' · ')}).
+                Pilih kriteria yang terpenuhi, lalu sesuaikan angkanya di dalam rentang tersebut bila perlu.
+              </p>
+            </div>
+            <button type="button" onClick={close} className="text-white hover:text-green-200 text-xl leading-none w-8 h-8 rounded hover:bg-green-800">✕</button>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {rubric.map((c, i) => {
+            const d = drafts[c.code] || { score: null, note: '' };
+            // The band the current score falls in is the selected option, so a
+            // refined score (e.g. 3.9) keeps its band highlighted.
+            const bandIdx = d.score !== null ? s2BandIndex(d.score) : null;
+            return (
+              <div key={c.code} className="border border-gray-200 rounded-lg p-4">
+                <p className="font-semibold text-sm">{i + 1}. {c.label} <span className="text-gray-400 text-[11px] font-sans">(bobot {c.bobot})</span></p>
+                <ol className="mt-1 list-none text-xs text-gray-600 space-y-0.5">
+                  {c.details.map((detail, j) => (
+                    <li key={j}>{String.fromCharCode(97 + j)}. {detail}</li>
+                  ))}
+                </ol>
+
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label={`Skor parameter ${c.label}`}>
+                  {getS2BandLevels(c).map((band, bi) => {
+                    const selected = bandIdx === bi;
+                    return (
+                      <label key={band.value} className={`flex items-start gap-2 rounded border p-2 cursor-pointer text-sm ${selected ? 'border-green-700 bg-green-50' : canEdit ? 'border-gray-200 hover:border-gray-300' : 'border-gray-200 opacity-70'}`}>
+                        <input
+                          type="radio"
+                          name={`s2-crit-${c.code}`}
+                          checked={selected}
+                          disabled={!canEdit}
+                          onChange={() => setScore(c.code, band.value)}
+                          className="mt-1 accent-green-900"
+                        />
+                        <span className="flex-1">
+                          <span className="font-semibold">Skor {band.value}</span>{' '}
+                          <span className="text-gray-500">({band.range})</span>
+                          {selected && <span className="text-green-800">{' (terpilih)'}</span>}
+                          <span className="block text-[12px] text-gray-600 mt-0.5 leading-snug">{band.label}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="mt-3 flex items-center gap-3 flex-wrap">
+                  <label className="flex items-center gap-2">
+                    <span className="text-xs text-gray-500 font-sans">Sesuaikan skor dalam rentang (desimal):</span>
+                    <input
+                      type="number"
+                      min={S2_SCORE_MIN}
+                      max={S2_SCORE_MAX}
+                      step="0.01"
+                      value={d.score ?? ''}
+                      disabled={!canEdit}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === '') { setScore(c.code, null); return; }
+                        const n = Number(v);
+                        if (isNaN(n)) return;
+                        setScore(c.code, Math.min(S2_SCORE_MAX, Math.max(S2_SCORE_MIN, Math.round(n * 100) / 100)));
+                      }}
+                      className="w-24 border border-gray-300 rounded px-2 py-1.5 text-sm font-sans text-center"
+                    />
+                  </label>
+                  <span className="text-[11px] text-gray-500 font-sans">
+                    {d.score !== null
+                      ? `= ${(d.score * c.bobot).toFixed(2)} poin (skor × bobot)`
+                      : 'belum diisi'}
+                  </span>
+                </div>
+                <input className="mt-2 w-full border border-gray-200 rounded px-2 py-1.5 text-xs" placeholder="Catatan (opsional)" value={d.note} disabled={!canEdit} onChange={(e) => setNote(c.code, e.target.value)} />
+              </div>
+            );
+          })}
+        </div>
+        <div className="sticky bottom-0 bg-gray-50 border-t border-gray-200 px-5 py-3 rounded-b-xl flex items-center justify-between gap-2">
+          <p className="text-sm font-sans text-gray-600">
+            <span className="font-semibold">{completed}/{rubric.length}</span> terisi
+            <span className="mx-2">•</span>
+            <span className="font-bold">Nilai: {total > 0 ? calcNilaiAkhir(total).toFixed(2) : '—'}</span>
+          </p>
+          <div className="flex gap-2">
+            <button type="button" onClick={onClose} className="px-3 py-2 rounded border border-gray-300 text-sm font-sans hover:bg-gray-100">Tutup</button>
+            <button type="button" onClick={doSave} disabled={saving || !canEdit} className="px-4 py-2 rounded bg-green-900 text-white text-sm font-sans hover:bg-green-800 disabled:opacity-50">
+              {saving ? 'Menyimpan...' : 'Simpan'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // ─── REKAPITULASI (S2 template) ──────────────────────────────
 function RekapNilaiTab({ session, people, scores, onUpdate, isDosen, cfg, rubric }: { session: S2Session; people: S2SessionPerson[]; scores: S2Score[]; onUpdate: (f: keyof S2Session, v: any) => void; isDosen: boolean; cfg: S2ExamTypeConfig; rubric: S2Criterion[] }) {
@@ -748,80 +944,35 @@ function RekapNilaiTab({ session, people, scores, onUpdate, isDosen, cfg, rubric
 
 function isStatic(v: any) { return v || ''; }
 
-// ─── DAFTAR HADIR (penguji + peserta) ──
-// Audience attendance is deliberately NOT part of the session form or its
-// PDF: it is collected separately and combined manually afterwards.
-function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDosen, onUpdate, cfg }: {
-  session: S2Session; people: S2SessionPerson[]; attendance: S2Attendance[];
-  onSave: (entries: S2Attendance[], type: 'peserta' | 'audiens') => void; sessionId: string; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void;
+// ─── DAFTAR HADIR PENGUJI ──
+// Only the examiners' attendance list belongs to the session form. Audience
+// and student attendance are collected outside the system and combined
+// manually afterwards, so the tab has no section and no link for them.
+function DaftarHadirTab({ session, people, isDosen, onUpdate, cfg }: {
+  session: S2Session; people: S2SessionPerson[]; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void;
   cfg: S2ExamTypeConfig;
 }) {
   const penguji = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role))).concat(
     people.filter((p) => p.role === 'pembimbing_1' || p.role === 'pembimbing_2')
   );
-  const peserta = attendance.filter((a) => a.attendance_type === 'peserta');
-
-  const [localPeserta, setLocalPeserta] = useState<S2Attendance[]>(peserta.length ? peserta : [{ id: '', session_id: sessionId, attendance_type: 'peserta', name: session.student_name, nim: session.student_nim, signature_path: null, notes: '', submitted_by: null, submitted_at: '', created_at: '', updated_at: '' }]);
-
-  const updateP = (idx: number, f: 'name' | 'nim' | 'signature_path', v: string | null) => setLocalPeserta((prev) => prev.map((e, i) => i === idx ? { ...e, [f]: v } : e));
-  const addP = () => setLocalPeserta((prev) => [...prev, { id: '', session_id: sessionId, attendance_type: 'peserta', name: '', nim: '', signature_path: null, notes: '', submitted_by: null, submitted_at: '', created_at: '', updated_at: '' }]);
-  const removeP = (idx: number) => { const n = localPeserta.filter((_, i) => i !== idx); setLocalPeserta(n); onSave(n, 'peserta'); };
-
-  const copyLink = () => {
-    const url = `${window.location.origin}/s2/attendance/${session.public_attendance_token}`;
-    navigator.clipboard.writeText(url).then(() => alert('Link Daftar Hadir disalin!\n\n' + url));
-  };
 
   return (
-    <div className="space-y-8">
-      {isDosen && (
-        <div className="no-print mb-4 p-3 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
-          <div>
-            <p className="text-sm font-semibold text-green-900">Link Daftar Hadir untuk Mahasiswa</p>
-            <p className="text-xs text-green-700">Bagikan link ini ke mahasiswa untuk mengisi daftar hadir (tanpa login).</p>
-          </div>
-          <button onClick={copyLink} className="bg-green-900 text-white px-4 py-2 rounded hover:bg-green-800 font-sans text-sm font-medium shrink-0">Salin Link</button>
-        </div>
-      )}
-
-      {/* Daftar Hadir Penguji */}
-      <div>
-        <DocHeader title={cfg.hadirPengujiTitle} semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
-        <table className="w-full text-sm"><tbody>
-          <tr><td className="w-32">Nama Mahasiswa</td><td className="w-4">:</td><td>{session.student_name}</td></tr>
-          <tr><td>NIM</td><td>:</td><td>{session.student_nim}</td></tr>
-          <tr><td>Tanggal</td><td>:</td><td>{session.hari_tanggal || session.exam_date || ''}</td></tr>
-          <tr><td>Peminatan</td><td>:</td><td>{session.specialization}</td></tr>
-        </tbody></table>
-        <table className="template-table text-[15px] leading-snug mt-4">
-          <thead><tr><th className="w-8">NO</th><th className="w-28">NIP</th><th>NAMA PENGUJI</th><th>JABATAN</th><th className="w-24">TANDA TANGAN</th></tr></thead>
-          <tbody>
-            {penguji.map((p, i) => (
-              <tr key={p.id}><td className="text-center">{i + 1}.</td><td>{p.nip}</td><td>{p.display_name}</td><td>{S2_ROLE_LABELS[p.role as keyof typeof S2_ROLE_LABELS]}</td><td className="text-center align-middle">{p.signature_path ? <img src={p.signature_path} alt="TTD" className="max-h-10 max-w-20 object-contain mx-auto" /> : <span className="text-gray-300">—</span>}</td></tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Daftar Hadir Peserta */}
-      <div>
-        <h2 className="font-bold text-center mb-2">{cfg.hadirPesertaTitle}</h2>
-        <table className="template-table text-[15px] leading-snug">
-          <thead><tr><th className="w-8">NO</th><th>NAMA PESERTA</th><th className="w-24">NIM</th><th className="w-24">TANDA TANGAN</th><th className="w-16">KET</th></tr></thead>
-          <tbody>
-            {localPeserta.map((p, i) => (
-              <tr key={i}><td className="text-center">{i + 1}.</td>
-                <td><input value={p.name} onChange={(e) => updateP(i, 'name', e.target.value)} className="w-full bg-transparent" /></td>
-                <td><input value={p.nim} onChange={(e) => updateP(i, 'nim', e.target.value)} className="w-full bg-transparent" /></td>
-                <td className="text-center align-middle"><S2SignatureUpload value={p.signature_path} onChange={(v) => updateP(i, 'signature_path', v)} label="Peserta" /></td>
-                <td className="text-center">{localPeserta.length > 1 && <button onClick={() => removeP(i)} className="no-print text-red-500 text-xs">✕</button>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <button onClick={() => { addP(); }} className="no-print mt-2 px-3 py-1 bg-gray-100 border rounded text-sm hover:bg-gray-200 font-sans">+ Tambah baris peserta</button>
-        <button onClick={() => onSave(localPeserta, 'peserta')} className="no-print ml-2 px-3 py-1 bg-green-800 text-white rounded text-sm hover:bg-green-700 font-sans">Simpan Peserta</button>
-      </div>
+    <div>
+      <DocHeader title={cfg.hadirPengujiTitle} semester={session.semester} academicYear={session.academic_year} isDosen={isDosen} onUpdate={onUpdate} />
+      <table className="w-full text-sm"><tbody>
+        <tr><td className="w-32">Nama Mahasiswa</td><td className="w-4">:</td><td>{session.student_name}</td></tr>
+        <tr><td>NIM</td><td>:</td><td>{session.student_nim}</td></tr>
+        <tr><td>Tanggal</td><td>:</td><td>{session.hari_tanggal || session.exam_date || ''}</td></tr>
+        <tr><td>Peminatan</td><td>:</td><td>{session.specialization}</td></tr>
+      </tbody></table>
+      <table className="template-table text-[15px] leading-snug mt-4">
+        <thead><tr><th className="w-8">NO</th><th className="w-28">NIP</th><th>NAMA PENGUJI</th><th>JABATAN</th><th className="w-24">TANDA TANGAN</th></tr></thead>
+        <tbody>
+          {penguji.map((p, i) => (
+            <tr key={p.id}><td className="text-center">{i + 1}.</td><td>{p.nip}</td><td>{p.display_name}</td><td>{S2_ROLE_LABELS[p.role as keyof typeof S2_ROLE_LABELS]}</td><td className="text-center align-middle">{p.signature_path ? <img src={p.signature_path} alt="TTD" className="max-h-10 max-w-20 object-contain mx-auto" /> : <span className="text-gray-300">—</span>}</td></tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

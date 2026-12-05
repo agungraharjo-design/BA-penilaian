@@ -37,7 +37,6 @@ export interface S2ExamTypeConfig {
   /** Preview & PDF page holding the penguji + peserta attendance lists */
   hadirTitle: string;
   hadirPengujiTitle: string;
-  hadirPesertaTitle: string;
   /** Thesis title label on the "Buat Sesi" form */
   thesisLabel: string;
 }
@@ -59,7 +58,6 @@ export const S2_EXAM_TYPE_CONFIGS: Record<S2ExamType, S2ExamTypeConfig> = {
     rekapTitle: 'Rekapitulasi Nilai Seminar Proposal Tesis',
     hadirTitle: 'Daftar Hadir Seminar Proposal Tesis',
     hadirPengujiTitle: 'Daftar Hadir Penguji Seminar Proposal Tesis',
-    hadirPesertaTitle: 'Daftar Hadir Peserta Seminar Proposal Tesis',
     thesisLabel: 'Judul Proposal Tesis',
   },
   hasil: {
@@ -78,7 +76,6 @@ export const S2_EXAM_TYPE_CONFIGS: Record<S2ExamType, S2ExamTypeConfig> = {
     rekapTitle: 'Rekapitulasi Nilai Seminar Hasil Tesis',
     hadirTitle: 'Daftar Hadir Seminar Hasil Tesis',
     hadirPengujiTitle: 'Daftar Hadir Penguji Seminar Hasil Tesis',
-    hadirPesertaTitle: 'Daftar Hadir Peserta Seminar Hasil Tesis',
     thesisLabel: 'Judul Tesis',
   },
   sidang: {
@@ -97,7 +94,6 @@ export const S2_EXAM_TYPE_CONFIGS: Record<S2ExamType, S2ExamTypeConfig> = {
     rekapTitle: 'Rekapitulasi Nilai Sidang Tesis',
     hadirTitle: 'Daftar Hadir Sidang Tesis',
     hadirPengujiTitle: 'Daftar Hadir Penguji Sidang Tesis',
-    hadirPesertaTitle: 'Daftar Hadir Peserta Sidang Tesis',
     thesisLabel: 'Judul Tesis',
   },
 };
