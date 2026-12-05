@@ -40,7 +40,6 @@ type Tab =
   | 'penilaian-anggota_penguji_3'
   | 'rekap-nilai'
   | 'daftar-hadir'
-  | 'daftar-hadir-audiens'
   | 'preview';
 
 // One null slot per rubric criterion (7 for proposal, 10 for hasil/sidang).
@@ -372,7 +371,6 @@ export default function S2SessionDetailPage() {
     ...S2_EXAMINER_ROLES.map((r) => ({ key: `penilaian-${r}` as Tab, label: S2_EXAMINER_TAB_LABELS[r] || r })),
     { key: 'rekap-nilai', label: 'Rekapitulasi Nilai' },
     { key: 'daftar-hadir', label: 'Daftar Hadir' },
-    { key: 'daftar-hadir-audiens', label: 'Daftar Hadir Audiens' },
     { key: 'preview', label: 'Preview & PDF' },
   ];
 
@@ -433,9 +431,6 @@ export default function S2SessionDetailPage() {
         )}
         {activeTab === 'daftar-hadir' && (
           <DaftarHadirTab session={session} people={people} attendance={attendance} onSave={(entries, type) => saveAttendance(entries, type)} sessionId={sessionId} isDosen={isDosen} onUpdate={updateSessionField} cfg={cfg} />
-        )}
-        {activeTab === 'daftar-hadir-audiens' && (
-          <DaftarHadirAudiensTab session={session} people={people} attendance={attendance} onSave={(entries) => saveAttendance(entries, 'audiens')} isDosen={isDosen} cfg={cfg} />
         )}
         {activeTab === 'preview' && (
           <S2Preview session={session} people={people} scores={scores} attendance={attendance} onUpdate={updateSessionField} cfg={cfg} rubric={rubric} />
@@ -753,7 +748,9 @@ function RekapNilaiTab({ session, people, scores, onUpdate, isDosen, cfg, rubric
 
 function isStatic(v: any) { return v || ''; }
 
-// ─── DAFTAR HADIR (penguji + peserta; audiens has its own tab) ──
+// ─── DAFTAR HADIR (penguji + peserta) ──
+// Audience attendance is deliberately NOT part of the session form or its
+// PDF: it is collected separately and combined manually afterwards.
 function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDosen, onUpdate, cfg }: {
   session: S2Session; people: S2SessionPerson[]; attendance: S2Attendance[];
   onSave: (entries: S2Attendance[], type: 'peserta' | 'audiens') => void; sessionId: string; isDosen: boolean; onUpdate: (f: keyof S2Session, v: any) => void;
@@ -829,115 +826,6 @@ function DaftarHadirTab({ session, people, attendance, onSave, sessionId, isDose
   );
 }
 
-// ─── DAFTAR HADIR AUDIENS (own document, as in the S1 sheets) ──
-// Students attending as audience. Same s2_attendance rows (attendance_type
-// 'audiens') as the public link /s2/attendance/[token], so entries made by
-// students through that link show up here and in Preview & PDF.
-function DaftarHadirAudiensTab({ session, people, attendance, onSave, isDosen, cfg }: {
-  session: S2Session; people: S2SessionPerson[]; attendance: S2Attendance[];
-  onSave: (entries: S2Attendance[]) => void; isDosen: boolean; cfg: S2ExamTypeConfig;
-}) {
-  const audiens = attendance.filter((a) => a.attendance_type === 'audiens');
-  const examiners = sortS2Examiners(people.filter((p) => S2_EXAMINER_ROLES.includes(p.role)));
-
-  const [local, setLocal] = useState<S2Attendance[]>(audiens);
-  // Server rows this tab has already shown, so saving never wipes an entry a
-  // student added through the public link after the tab was opened.
-  const seenIds = useRef(new Set(audiens.map((a) => a.id).filter(Boolean)));
-
-  const blankRow = (): S2Attendance => ({ id: '', session_id: session.id, attendance_type: 'audiens', name: '', nim: '', signature_path: null, notes: '', submitted_by: null, submitted_at: '', created_at: '', updated_at: '' });
-
-  const fetchServerAudiens = async (): Promise<S2Attendance[]> => {
-    const { data } = await supabase
-      .from('s2_attendance')
-      .select('*')
-      .eq('session_id', session.id)
-      .eq('attendance_type', 'audiens');
-    return (data || []) as S2Attendance[];
-  };
-
-  const save = async (rows: S2Attendance[]) => {
-    const mine = new Set(rows.map((a) => a.id).filter(Boolean));
-    const addedElsewhere = (await fetchServerAudiens()).filter((a) => !seenIds.current.has(a.id) && !mine.has(a.id));
-    const next = [...rows, ...addedElsewhere];
-    setLocal(next);
-    await onSave(next);
-    // saveAttendance rewrites the rows with new ids - re-sync what this tab has seen.
-    seenIds.current = new Set((await fetchServerAudiens()).map((a) => a.id));
-  };
-
-  const update = (idx: number, f: 'name' | 'nim' | 'signature_path', v: string | null) => setLocal((prev) => prev.map((e, i) => i === idx ? { ...e, [f]: v } : e));
-  const add = () => setLocal((prev) => [...prev, blankRow()]);
-  const remove = (idx: number) => { const n = local.filter((_, i) => i !== idx); setLocal(n); void save(n); };
-
-  const copyLink = () => {
-    const url = `${window.location.origin}/s2/attendance/${session.public_attendance_token}`;
-    navigator.clipboard.writeText(url).then(() => alert('Link Daftar Hadir disalin!\n\n' + url));
-  };
-
-  return (
-    <div className="space-y-6">
-      {isDosen && (
-        <div className="no-print p-3 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold text-green-900">Link Daftar Hadir untuk Mahasiswa</p>
-            <p className="text-xs text-green-700">Bagikan link ini ke mahasiswa audiens untuk mengisi daftar hadir sendiri (tanpa login); isian mereka muncul di tab ini.</p>
-          </div>
-          <button onClick={copyLink} className="bg-green-900 text-white px-4 py-2 rounded hover:bg-green-800 font-sans text-sm font-medium shrink-0">Salin Link</button>
-        </div>
-      )}
-
-      <div>
-        <DocHeader title={cfg.hadirAudiensTitle} semester={session.semester} academicYear={session.academic_year} />
-        <table className="w-full text-sm mt-4"><tbody>
-          <tr><td className="w-36">Tanggal Ujian</td><td className="w-4">:</td><td>{session.hari_tanggal || session.exam_date || '—'}</td></tr>
-          <tr><td>Tempat Ujian</td><td>:</td><td>{session.venue || '—'}</td></tr>
-          <tr><td>Nama Peserta</td><td>:</td><td>{session.student_name}</td></tr>
-          <tr><td>NIM Peserta</td><td>:</td><td>{session.student_nim}</td></tr>
-        </tbody></table>
-        <table className="template-table text-[15px] leading-snug mt-4">
-          <thead><tr><th className="w-8">NO</th><th>NAMA MAHASISWA</th><th className="w-28">NIM</th><th className="w-24">TANDA TANGAN</th><th className="w-16">KET</th></tr></thead>
-          <tbody>
-            {local.length === 0 && (
-              <tr><td className="text-center text-gray-400">1.</td><td colSpan={4} className="text-center text-gray-400 italic">Belum ada audiens — tambah baris di bawah atau bagikan link daftar hadir.</td></tr>
-            )}
-            {local.map((a, i) => (
-              <tr key={i}><td className="text-center">{i + 1}.</td>
-                <td><input value={a.name} onChange={(e) => update(i, 'name', e.target.value)} className="w-full bg-transparent" placeholder="Nama mahasiswa" /></td>
-                <td><input value={a.nim} onChange={(e) => update(i, 'nim', e.target.value)} className="w-full bg-transparent" placeholder="NIM" /></td>
-                <td className="text-center align-middle"><S2SignatureUpload value={a.signature_path} onChange={(v) => update(i, 'signature_path', v)} label="Audiens" /></td>
-                <td className="text-center"><button onClick={() => remove(i)} className="no-print text-red-500 text-xs">✕</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <button onClick={add} className="no-print mt-2 px-3 py-1 bg-gray-100 border rounded text-sm hover:bg-gray-200 font-sans">+ Tambah baris audiens</button>
-        <button onClick={() => { void save(local); }} className="no-print ml-2 px-3 py-1 bg-green-800 text-white rounded text-sm hover:bg-green-700 font-sans">Simpan Audiens</button>
-      </div>
-
-      <div className="avoid-break">
-        <p>Jakarta, {session.tanggal_ba || '______________'}</p>
-        <p className="mt-2 font-semibold">Tanda Tangan</p>
-        <div className="space-y-2">
-          {examiners.map((p, i) => (
-            <div key={p.id} className="flex items-center gap-2 text-sm">
-              <span className="w-48 shrink-0">{i + 1}. {S2_ROLE_LABELS[p.role as keyof typeof S2_ROLE_LABELS]}</span>
-              <span className="flex-1 border-b border-black">{p.display_name || '…………………………………..'}</span>
-              <span className="w-24 text-center">
-                {p.signature_path ? (
-                  <img src={p.signature_path} alt="TTD" className="max-h-12 max-w-24 object-contain mx-auto" />
-                ) : (
-                  <span className="text-gray-300 text-xs">(—)</span>
-                )}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── PREVIEW & PRINT ─────────────────────────────────────────
 function S2Preview({
   session,
@@ -963,7 +851,6 @@ function S2Preview({
     people.filter((p) => p.role === 'pembimbing_1' || p.role === 'pembimbing_2')
   );
   const peserta = attendance.filter((a) => a.attendance_type === 'peserta');
-  const audiens = attendance.filter((a) => a.attendance_type === 'audiens');
 
   const getExaminerScores = (pid: string) => {
     const sc = emptyScores(rubric);
@@ -1682,101 +1569,6 @@ function S2Preview({
               ))}
             </tbody>
           </table>
-        </section>
-
-        {/* ===== DAFTAR HADIR AUDIENS (own page, as in the S1 sheets) ===== */}
-        <section className="s2-daftar-hadir-page">
-          {renderPreviewDocHeader(cfg.hadirAudiensTitle)}
-
-          <table className="w-full text-sm">
-            <tbody>
-              <tr>
-                <td className="w-32">Tanggal Ujian</td>
-                <td className="w-4">:</td>
-                <td>{session.hari_tanggal || session.exam_date || '______________'}</td>
-              </tr>
-              <tr>
-                <td>Tempat Ujian</td>
-                <td>:</td>
-                <td>{session.venue || '______________'}</td>
-              </tr>
-              <tr>
-                <td>Nama Peserta</td>
-                <td>:</td>
-                <td>{session.student_name}</td>
-              </tr>
-              <tr>
-                <td>NIM Peserta</td>
-                <td>:</td>
-                <td>{session.student_nim}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <table className="template-table mt-4 text-[11px]">
-            <thead>
-              <tr>
-                <th className="w-8">NO</th>
-                <th>NAMA MAHASISWA</th>
-                <th className="w-24">NIM</th>
-                <th className="w-24">TANDA TANGAN</th>
-                <th className="w-16">KET</th>
-              </tr>
-            </thead>
-            <tbody>
-              {audiens.length === 0 && (
-                <tr>
-                  <td className="text-center">1.</td>
-                  <td colSpan={4}>____________________________</td>
-                </tr>
-              )}
-              {audiens.map((a, i) => (
-                <tr key={a.id}>
-                  <td className="text-center">{i + 1}.</td>
-                  <td>{a.name}</td>
-                  <td>{a.nim}</td>
-                  <td className="text-center align-middle">
-                    {a.signature_path ? (
-                      <img
-                        src={a.signature_path}
-                        alt="TTD"
-                        className="mx-auto max-h-10 max-w-20 object-contain"
-                      />
-                    ) : (
-                      <span className="text-gray-300">—</span>
-                    )}
-                  </td>
-                  <td className="text-center">{a.notes}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div className="mt-6 break-inside-avoid">
-            <p>Jakarta, {session.tanggal_ba || '______________'}</p>
-            <p className="mt-2 font-semibold">Tanda Tangan</p>
-            {examiners.map((person, i) => (
-              <div key={person.id} className="mt-1 flex items-center gap-2">
-                <span className="w-48 shrink-0">
-                  {i + 1}. {S2_ROLE_LABELS[person.role as keyof typeof S2_ROLE_LABELS]}
-                </span>
-                <span className="flex-1 border-b border-black">
-                  {person.display_name || '…………………………………..'}
-                </span>
-                <span className="w-24 text-center">
-                  {person.signature_path ? (
-                    <img
-                      src={person.signature_path}
-                      alt="TTD"
-                      className="mx-auto max-h-10 max-w-24 object-contain"
-                    />
-                  ) : (
-                    <span className="text-xs text-gray-300">(—)</span>
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
         </section>
       </div>
     </div>
