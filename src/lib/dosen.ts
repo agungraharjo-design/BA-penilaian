@@ -35,9 +35,13 @@ export const DOSEN_WHITELIST: { email: string; nama: string }[] = [
   { email: 'intania@upnvj.ac.id', nama: 'Dr. Nur Intania Sofianita, S.I.Kom, MKM' },
   { email: 'yessi@upnvj.ac.id', nama: 'Dr. dr. Yessi Crosita Octaria, M.I.H., MIH' },
   { email: 'netti.herawati@upnvj.ac.id', nama: 'Prof. Dr. Ir. Netti Herawati, M.Si.' },
+  { email: 'nurusysyarifah@upnvj.ac.id', nama: 'Dr. Nurusysyarifah Aliyyah, S.K.M., M.K.M.' },
 ]
 
-export const SUPERADMIN_EMAILS = ['agungraharjo@upnvj.ac.id']
+export const SUPERADMIN_EMAILS = [
+  'agungraharjo@upnvj.ac.id',
+  'nurusysyarifah@upnvj.ac.id',
+]
 
 export function isSuperadmin(email: string): boolean {
   return SUPERADMIN_EMAILS.some(e => e.toLowerCase() === email.toLowerCase())
