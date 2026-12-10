@@ -77,7 +77,12 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       .single()
 
     if (data) {
-      if (data.role !== expectedRole) {
+      // Trust DB-assigned superadmin/dosen roles (managed via Superadmin Panel without GitHub edits).
+      // Only promote from whitelist if DB role is lower than whitelist role.
+      const rank: Record<string, number> = { mahasiswa: 0, dosen: 1, superadmin: 2 }
+      const dbRank = rank[data.role] ?? 0
+      const wlRank = rank[expectedRole] ?? 0
+      if (wlRank > dbRank) {
         const { data: updated } = await supabase
           .from('profiles')
           .update({ role: expectedRole, full_name: data.full_name || check.nama || u.user_metadata?.full_name || email.split('@')[0] })

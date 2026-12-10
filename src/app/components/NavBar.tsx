@@ -24,6 +24,11 @@ export default function NavBar() {
               <a href="/pbl/sessions" className="px-2 py-1 rounded hover:bg-blue-800">PBL 1</a>
             </>
           )}
+          {isSuperadmin && (
+            <a href="/admin" className="ml-1 px-2.5 py-1 rounded bg-purple-700 hover:bg-purple-600 text-white font-semibold">
+              ⚡ Superadmin
+            </a>
+          )}
         </div>
       </div>
       <div className="flex items-center gap-4">
