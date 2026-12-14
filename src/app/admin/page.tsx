@@ -33,6 +33,7 @@ interface SessionItem {
   nim: string
   judul: string
   peminatan: string
+  examDate: string
   tanggal: string
   venue: string
   semester: string
@@ -79,7 +80,7 @@ interface PdfBundleSession {
   grade: string
 }
 
-type TabKey = 'monitoring' | 'add-session' | 'rekap' | 'users' | 'audit'
+type TabKey = 'monitoring' | 'add-session' | 'rekap' | 'users' | 'archive' | 'audit'
 
 const STATUS_BADGE: Record<string, string> = {
   draft: 'bg-gray-100 text-gray-700 border-gray-300',
@@ -153,6 +154,7 @@ export default function SuperadminDashboardPage() {
   const [newPeminatan, setNewPeminatan] = useState('')
   const [newJudul, setNewJudul] = useState('')
   const [newMembersText, setNewMembersText] = useState('')
+  const [newExamDate, setNewExamDate] = useState('')
   const [newTanggal, setNewTanggal] = useState('')
   const [newVenue, setNewVenue] = useState('')
   const [newAssessors, setNewAssessors] = useState<Record<string, string>>({})
@@ -177,12 +179,14 @@ export default function SuperadminDashboardPage() {
 
   // Modals
   const [swapSession, setSwapSession] = useState<SessionItem | null>(null)
+  const [swapExamDate, setSwapExamDate] = useState('')
   const [swapDate, setSwapDate] = useState('')
   const [swapVenue, setSwapVenue] = useState('')
   const [swapAssessors, setSwapAssessors] = useState<Array<{ id: string; roleKey: string; role: string; nama: string; scored: boolean; score: number | null }>>([])
 
   const [deleteTarget, setDeleteTarget] = useState<SessionItem | null>(null)
   const [deleteConfirmCode, setDeleteConfirmCode] = useState('')
+  const [deleteError, setDeleteError] = useState('')
 
   const [addUserOpen, setAddUserOpen] = useState(false)
   const [newUserNama, setNewUserNama] = useState('')
@@ -203,6 +207,7 @@ export default function SuperadminDashboardPage() {
     const { data } = await supabase.auth.getSession()
     const token = data?.session?.access_token
     const res = await fetch(url, {
+      cache: 'no-store',
       ...init,
       headers: {
         'Content-Type': 'application/json',
@@ -218,7 +223,7 @@ export default function SuperadminDashboardPage() {
   const loadOverview = useCallback(async () => {
     setLoading(true)
     try {
-      const data = await apiFetch('/api/admin/overview')
+      const data = await apiFetch(`/api/admin/overview?_t=${Date.now()}`)
       setProfiles(data.profiles || [])
       setSessions(data.sessions || [])
       setHealth(data.health || { missingNips: [], unsignedWithScores: [] })
@@ -299,7 +304,7 @@ export default function SuperadminDashboardPage() {
         body: JSON.stringify({ action: 'archive', id: s.id, source: s.source, archived: nextArch }),
       })
       setSessions((prev) => prev.map((x) => (x.id === s.id ? { ...x, archived: nextArch } : x)))
-      toast(nextArch ? `Sesi ${s.code} diarsipkan.` : `Sesi ${s.code} dipulihkan ke daftar aktif.`)
+      toast(nextArch ? `Sesi ${s.code} dipindahkan ke tab "5. Arsip".` : `Sesi ${s.code} dipulihkan ke daftar aktif.`)
     } catch (e: unknown) {
       toast('Gagal arsip: ' + (e instanceof Error ? e.message : String(e)))
     }
@@ -328,9 +333,10 @@ export default function SuperadminDashboardPage() {
           action: 'swap_assessors',
           id: swapSession.id,
           source: swapSession.source,
+          examDate: swapExamDate,
           tanggal: swapDate,
           venue: swapVenue,
-          assessors: swapAssessors.map((a) => ({ id: a.id, roleKey: a.roleKey, nama: a.nama })),
+          assessors: swapAssessors.map((a) => ({ id: a.id || undefined, roleKey: a.roleKey, nama: a.nama })),
         }),
       })
       setSwapSession(null)
@@ -345,22 +351,28 @@ export default function SuperadminDashboardPage() {
 
   async function handleConfirmDelete() {
     if (!deleteTarget) return
-    if (deleteConfirmCode.trim() !== deleteTarget.code) {
-      toast(`Kode sesi tidak cocok! Ketik persis: ${deleteTarget.code}`)
+    setDeleteError('')
+    if (deleteConfirmCode.trim().toUpperCase() !== deleteTarget.code.toUpperCase()) {
+      const msg = `Kode sesi tidak cocok! Ketik: ${deleteTarget.code}`
+      setDeleteError(msg)
+      toast(msg)
       return
     }
     setSubmitting(true)
     try {
-      await apiFetch('/api/admin/sessions', {
+      const qs = new URLSearchParams({ id: deleteTarget.id, source: deleteTarget.source }).toString()
+      await apiFetch(`/api/admin/sessions?${qs}`, {
         method: 'DELETE',
-        body: JSON.stringify({ id: deleteTarget.id, source: deleteTarget.source }),
       })
       toast(`Sesi ${deleteTarget.code} berhasil dihapus.`)
       setDeleteTarget(null)
       setDeleteConfirmCode('')
+      setDeleteError('')
       await loadOverview()
     } catch (e: unknown) {
-      toast('Gagal hapus sesi: ' + (e instanceof Error ? e.message : String(e)))
+      const msg = 'Gagal hapus sesi: ' + (e instanceof Error ? e.message : String(e))
+      setDeleteError(msg)
+      toast(msg)
     } finally {
       setSubmitting(false)
     }
@@ -381,6 +393,7 @@ export default function SuperadminDashboardPage() {
           peminatan: newPeminatan,
           judul: newJudul,
           membersText: newMembersText,
+          examDate: newExamDate,
           tanggal: newTanggal,
           venue: newVenue,
           assessors: newAssessors,
@@ -394,6 +407,7 @@ export default function SuperadminDashboardPage() {
         setNewNim('')
         setNewJudul('')
         setNewMembersText('')
+        setNewExamDate('')
         setNewAssessors({})
         await loadOverview()
         setActiveTab('monitoring')
@@ -658,8 +672,9 @@ export default function SuperadminDashboardPage() {
               ['monitoring', '1. Monitoring Kelengkapan'],
               ['add-session', '2. Tambah & Import Sesi'],
               ['rekap', '3. Rekap, Export CSV & All PDF'],
-              ['users', '4. Manajemen Dosen & Role (Tanpa GitHub)'],
-              ['audit', '5. Arsip Semester, Beban Dosen (BKD) & Audit'],
+              ['users', '4. Manajemen Dosen & Role'],
+              ['archive', `5. Arsip (${archivedSessions.length})`],
+              ['audit', '6. Beban Dosen (BKD) & Audit'],
             ] as Array<[TabKey, string]>).map(([k, label]) => (
               <button
                 key={k}
@@ -689,7 +704,11 @@ export default function SuperadminDashboardPage() {
                   <div className="bg-white rounded-xl p-4 border shadow-sm">
                     <div className="text-xs text-gray-500 font-medium">Sesi Aktif (Lintas 8 Modul)</div>
                     <div className="text-2xl font-bold text-gray-900 mt-1">{activeSessions.length}</div>
-                    <div className="text-xs text-blue-700 mt-1">{archivedSessions.length} sesi diarsipkan</div>
+                    <div className="text-xs text-blue-700 mt-1">
+                      <button onClick={() => setActiveTab('archive')} className="hover:underline">
+                        {archivedSessions.length} sesi diarsipkan (Lihat Tab Arsip →)
+                      </button>
+                    </div>
                   </div>
                   <div className="bg-white rounded-xl p-4 border shadow-sm">
                     <div className="text-xs text-gray-500 font-medium">Lengkap (Nilai &amp; TTD)</div>
@@ -767,7 +786,7 @@ export default function SuperadminDashboardPage() {
                                   </a>
                                   {s.archived && <span className="px-1.5 py-0.5 text-[10px] bg-gray-200 text-gray-700 rounded">ARSIP</span>}
                                 </div>
-                                <div className="text-[11px] text-gray-400">{s.tanggal || '-'}</div>
+                                <div className="text-[11px] text-gray-400">{s.examDate || s.tanggal || '-'}</div>
                               </td>
                               <td className="px-4 py-3 align-top">
                                 <div className="font-medium text-gray-900">{s.student}</div>
@@ -823,18 +842,25 @@ export default function SuperadminDashboardPage() {
                                 <button
                                   onClick={() => {
                                     setSwapSession(s)
+                                    setSwapExamDate(/^\d{4}-\d{2}-\d{2}$/.test(s.examDate) ? s.examDate : '')
                                     setSwapDate(s.tanggal)
                                     setSwapVenue(s.venue)
-                                    setSwapAssessors(s.assessors.map((a) => ({ ...a })))
+                                    const slots = MODULE_META[s.modKey].assessors.map((slot) => {
+                                      const existing = s.assessors.find((a) => a.roleKey === slot.key)
+                                      return existing
+                                        ? { ...existing }
+                                        : { id: '', roleKey: slot.key, role: slot.label.split(' (')[0], nama: '', scored: false, score: null }
+                                    })
+                                    setSwapAssessors(slots)
                                   }}
                                   className="block ml-auto px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-800 border border-blue-200 rounded text-[11px] font-medium"
                                 >
-                                  ✏️ Ganti Penguji
+                                  ✏️ Edit Jadwal / Penguji
                                 </button>
                                 <button onClick={() => handleToggleArchive(s)} className="block ml-auto px-2.5 py-1 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 rounded text-[11px] font-medium">
                                   {s.archived ? '♻️ Pulihkan' : '📦 Arsipkan'}
                                 </button>
-                                <button onClick={() => { setDeleteTarget(s); setDeleteConfirmCode('') }} className="block ml-auto px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded text-[11px] font-medium">
+                                <button onClick={() => { setDeleteTarget(s); setDeleteConfirmCode(''); setDeleteError('') }} className="block ml-auto px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded text-[11px] font-medium">
                                   🗑️ Hapus
                                 </button>
                               </td>
@@ -928,9 +954,13 @@ export default function SuperadminDashboardPage() {
                     </>
                   )}
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">Hari &amp; Tanggal</label>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">Tanggal Jadwal (Kalender)</label>
+                      <input type="date" value={newExamDate} onChange={(e) => setNewExamDate(e.target.value)} className="w-full text-sm border rounded-lg px-3 py-2" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">Hari &amp; Tanggal (Teks BA)</label>
                       <input value={newTanggal} onChange={(e) => setNewTanggal(e.target.value)} placeholder="Senin, 15 Desember 2026" className="w-full text-sm border rounded-lg px-3 py-2" />
                     </div>
                     <div>
@@ -1224,14 +1254,14 @@ export default function SuperadminDashboardPage() {
               </section>
             )}
 
-            {/* ==================== TAB 5: ARSIP SEMESTER, BEBAN DOSEN & AUDIT ==================== */}
-            {activeTab === 'audit' && (
-              <section className="space-y-6">
+            {/* ==================== TAB 5: ARSIP (DEDICATED) ==================== */}
+            {activeTab === 'archive' && (
+              <section className="space-y-5">
                 <div className="bg-white rounded-xl border shadow-sm p-6 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
                     <div>
-                      <h2 className="text-lg font-bold text-gray-900">📦 Manajemen Arsip Semester</h2>
-                      <p className="text-xs text-gray-500">Arsipkan sesi yang sudah selesai agar tampilan aktif tetap rapi, sementara bukti PDF tetap bisa diunduh kapan saja untuk akreditasi.</p>
+                      <h2 className="text-lg font-bold text-gray-900">📦 Arsip Sesi &amp; Semester ({archivedSessions.length} Sesi)</h2>
+                      <p className="text-xs text-gray-500">Semua sesi yang diarsipkan dari Tab 1 muncul di sini. Data tetap aman (tidak dihapus) dan tetap dapat di-Export PDF atau dipulihkan kapan saja.</p>
                     </div>
                     <button onClick={handleArchiveCompleted} className="px-3.5 py-2 bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold rounded-lg">
                       📦 Arsipkan Semua Sesi Completed
@@ -1278,13 +1308,18 @@ export default function SuperadminDashboardPage() {
                           </tr>
                         ))}
                         {archivedSessions.length === 0 && (
-                          <tr><td colSpan={5} className="px-3 py-4 text-center text-gray-400">Belum ada sesi diarsipkan.</td></tr>
+                          <tr><td colSpan={5} className="px-3 py-6 text-center text-gray-400">Belum ada sesi yang diarsipkan. Klik tombol <strong>📦 Arsipkan</strong> pada baris di Tab 1 untuk memindahkan sesi ke sini.</td></tr>
                         )}
                       </tbody>
                     </table>
                   </div>
                 </div>
+              </section>
+            )}
 
+            {/* ==================== TAB 6: BEBAN DOSEN (BKD) & AUDIT ==================== */}
+            {activeTab === 'audit' && (
+              <section className="space-y-6">
                 {/* BKD Workload */}
                 <div className="bg-white rounded-xl border shadow-sm p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
@@ -1556,10 +1591,14 @@ export default function SuperadminDashboardPage() {
               </div>
               <button onClick={() => setSwapSession(null)} className="text-gray-400 text-lg">&times;</button>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
-                <label className="block font-semibold mb-1">Hari / Tanggal</label>
-                <input value={swapDate} onChange={(e) => setSwapDate(e.target.value)} className="w-full border rounded-lg px-2.5 py-1.5" />
+                <label className="block font-semibold mb-1">Tanggal Jadwal (Kalender)</label>
+                <input type="date" value={swapExamDate} onChange={(e) => setSwapExamDate(e.target.value)} className="w-full border rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Hari / Tanggal (Teks BA)</label>
+                <input value={swapDate} onChange={(e) => setSwapDate(e.target.value)} placeholder="Rabu, 16 Desember 2026" className="w-full border rounded-lg px-2.5 py-1.5" />
               </div>
               <div>
                 <label className="block font-semibold mb-1">Ruang / Zoom</label>
@@ -1568,7 +1607,7 @@ export default function SuperadminDashboardPage() {
             </div>
             <div className="space-y-2.5">
               {swapAssessors.map((a, idx) => (
-                <div key={a.id}>
+                <div key={`${a.roleKey}-${idx}`}>
                   <label className="block text-xs font-semibold mb-1">
                     {a.role} {a.scored && <span className="text-amber-700 font-normal">(⚠ sudah input skor {a.score})</span>}
                   </label>
@@ -1580,7 +1619,8 @@ export default function SuperadminDashboardPage() {
                     }}
                     className="w-full text-xs border rounded-lg px-2.5 py-1.5 bg-white"
                   >
-                    {!profiles.some((p) => p.full_name === a.nama) && <option value={a.nama}>{a.nama}</option>}
+                    <option value="">-- Pilih Nama Lengkap + Gelar --</option>
+                    {a.nama && !profiles.some((p) => p.full_name === a.nama) && <option value={a.nama}>{a.nama}</option>}
                     {profiles.map((p) => <option key={p.id} value={p.full_name}>{p.full_name}</option>)}
                   </select>
                 </div>
@@ -1613,7 +1653,12 @@ export default function SuperadminDashboardPage() {
               <label className="block text-xs font-semibold mb-1">
                 Ketik kode sesi (<strong className="font-mono text-rose-700">{deleteTarget.code}</strong>) untuk konfirmasi:
               </label>
-              <input value={deleteConfirmCode} onChange={(e) => setDeleteConfirmCode(e.target.value)} className="w-full border border-rose-300 rounded-lg px-3 py-2 text-sm font-mono" />
+              <input value={deleteConfirmCode} onChange={(e) => { setDeleteConfirmCode(e.target.value); setDeleteError('') }} className="w-full border border-rose-300 rounded-lg px-3 py-2 text-sm font-mono" />
+              {deleteError && (
+                <p className="mt-2 p-2 rounded bg-rose-50 border border-rose-300 text-xs text-rose-800 font-medium">
+                  {deleteError}
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <button onClick={() => setDeleteTarget(null)} className="px-4 py-2 text-xs text-gray-600 hover:bg-gray-100 rounded-lg">Batal</button>

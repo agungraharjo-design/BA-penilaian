@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { verifySuperadmin, detectPblGroupModKey, scoreToGrade, type ModKey } from '@/lib/admin/auth'
 
 export const dynamic = 'force-dynamic'
+export const revalidate = 0
 
 const ROLE_LABELS: Record<string, string> = {
   penguji_1: 'Penguji 1',
@@ -108,6 +109,7 @@ export async function GET(req: NextRequest) {
     nim: string
     judul: string
     peminatan: string
+    examDate: string
     tanggal: string
     venue: string
     semester: string
@@ -211,6 +213,7 @@ export async function GET(req: NextRequest) {
       nim: nimLabel,
       judul: g.title || g.field_location || '',
       peminatan: g.field_location || '',
+      examDate: g.tanggal_ba || '',
       tanggal: g.hari_tanggal || g.tanggal_ba || '',
       venue: g.venue || '',
       semester: [g.semester, g.academic_year].filter(Boolean).join(' ') || 'Ganjil 2026/2027',
@@ -290,6 +293,7 @@ export async function GET(req: NextRequest) {
       nim: s.student_nim || '-',
       judul: s.thesis_title || '',
       peminatan: s.specialization || 'Magister Kesmas',
+      examDate: s.exam_date || '',
       tanggal: s.hari_tanggal || s.exam_date || '',
       venue: s.venue || '',
       semester: [s.semester, s.academic_year].filter(Boolean).join(' ') || 'Ganjil 2026/2027',
@@ -316,14 +320,23 @@ export async function GET(req: NextRequest) {
     .sort((a, b) => b.count - a.count)
     .slice(0, 10)
 
-  return NextResponse.json({
-    profiles,
-    sessions,
-    health: {
-      missingNips,
-      unsignedWithScores: sessions
-        .filter(s => !s.archived && s.assessors.some(a => a.scored && !a.signed))
-        .map(s => ({ id: s.id, code: s.code, student: s.student, modKey: s.modKey })),
+  return NextResponse.json(
+    {
+      profiles,
+      sessions,
+      health: {
+        missingNips,
+        unsignedWithScores: sessions
+          .filter(s => !s.archived && s.assessors.some(a => a.scored && !a.signed))
+          .map(s => ({ id: s.id, code: s.code, student: s.student, modKey: s.modKey })),
+      },
     },
-  })
+    {
+      headers: {
+        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+        Pragma: 'no-cache',
+        Expires: '0',
+      },
+    }
+  )
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { verifySuperadmin, MODULE_META, type ModKey } from '@/lib/admin/auth'
 
 export const dynamic = 'force-dynamic'
+export const revalidate = 0
 
 interface ProfileRow {
   id: string
@@ -56,6 +57,7 @@ export async function POST(req: NextRequest) {
     const nim = String(raw.nim || '').trim()
     const judul = String(raw.judul || '').trim()
     const peminatan = String(raw.peminatan || '').trim()
+    const examDate = String(raw.examDate || '').trim()
     const tanggal = String(raw.tanggal || '').trim()
     const venue = String(raw.venue || '').trim()
     const semester = String(raw.semester || 'Ganjil').trim()
@@ -82,6 +84,7 @@ export async function POST(req: NextRequest) {
           academic_year: academicYear,
           status: 'scheduled',
           hari_tanggal: tanggal,
+          tanggal_ba: examDate || '',
           venue,
           title: judul,
           blueprint_version: meta.blueprint,
@@ -179,6 +182,7 @@ export async function POST(req: NextRequest) {
           degree_program: 'S2',
           semester,
           academic_year: academicYear,
+          exam_date: /^\d{4}-\d{2}-\d{2}$/.test(examDate) ? examDate : null,
           hari_tanggal: tanggal,
           venue,
           rubric_version: meta.rubricVersion,
@@ -206,12 +210,17 @@ export async function POST(req: NextRequest) {
           user_id: prof ? prof.id : null,
           profile_id: prof ? prof.id : null,
           display_name: prof ? prof.full_name : nameVal,
-          email: prof ? prof.email : null,
+          nip: '',
+          email: prof?.email || '',
           sequence_no: seq++,
         })
       }
       if (peopleRows.length > 0) {
-        await admin.from('s2_session_people').insert(peopleRows)
+        const { error: pplErr } = await admin.from('s2_session_people').insert(peopleRows)
+        if (pplErr) {
+          results.push({ code: code || student || nim, status: 'error', message: `Sesi dibuat tapi gagal simpan penguji: ${pplErr.message}`, id: s2Row.id })
+          continue
+        }
       }
       results.push({ code: code || student || nim, status: 'inserted', id: s2Row.id })
     }
@@ -282,12 +291,13 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
-  // Swap penguji / edit schedule
+  // Swap penguji / edit schedule (also supports inserting missing penguji rows e.g. 0/0 draft sessions)
   if (action === 'swap_assessors') {
-    const { tanggal, venue, assessors } = body as {
+    const { examDate, tanggal, venue, assessors } = body as {
+      examDate?: string
       tanggal?: string
       venue?: string
-      assessors?: Array<{ id: string; roleKey: string; nama: string }>
+      assessors?: Array<{ id?: string; roleKey: string; nama: string }>
     }
     const { data: allProfiles } = await admin.from('profiles').select('id, email, full_name, role')
     const profiles: ProfileRow[] = allProfiles || []
@@ -296,23 +306,76 @@ export async function PATCH(req: NextRequest) {
     const patchMeta: Record<string, unknown> = { updated_by: actor.id }
     if (typeof tanggal === 'string') patchMeta.hari_tanggal = tanggal
     if (typeof venue === 'string') patchMeta.venue = venue
-    await admin.from(table).update(patchMeta).eq('id', id)
+    if (typeof examDate === 'string') {
+      if (source === 's2_sessions') {
+        patchMeta.exam_date = /^\d{4}-\d{2}-\d{2}$/.test(examDate.trim()) ? examDate.trim() : null
+      } else {
+        patchMeta.tanggal_ba = examDate.trim()
+      }
+    }
+    const { error: metaErr } = await admin.from(table).update(patchMeta).eq('id', id)
+    if (metaErr) return NextResponse.json({ error: metaErr.message }, { status: 400 })
 
     if (Array.isArray(assessors)) {
       const aTable = source === 'pbl_groups' ? 'pbl_assessors' : 's2_session_people'
+      let seq = 1
       for (const a of assessors) {
-        const prof = matchProfile(a.nama, profiles)
-        const payload = {
-          display_name: prof ? prof.full_name : a.nama,
-          email: prof ? prof.email : null,
+        const cleanName = (a.nama || '').trim()
+        if (!cleanName) {
+          seq++
+          continue
+        }
+        const prof = matchProfile(cleanName, profiles)
+        const basePayload = {
+          display_name: prof ? prof.full_name : cleanName,
+          email: prof?.email || '',
           user_id: prof ? prof.id : null,
           profile_id: prof ? prof.id : null,
         }
-        await admin.from(aTable).update(payload).eq('id', a.id)
+        if (a.id) {
+          const { error: uErr } = await admin.from(aTable).update(basePayload).eq('id', a.id)
+          if (uErr) return NextResponse.json({ error: uErr.message }, { status: 400 })
+        } else if (source === 's2_sessions') {
+          const { error: iErr } = await admin.from('s2_session_people').upsert(
+            {
+              session_id: id,
+              role: a.roleKey,
+              nip: '',
+              sequence_no: seq,
+              ...basePayload,
+            },
+            { onConflict: 'session_id,role' }
+          )
+          if (iErr) return NextResponse.json({ error: iErr.message }, { status: 400 })
+        } else {
+          const { error: iErr } = await admin.from('pbl_assessors').insert({
+            group_id: id,
+            assessor_role: a.roleKey,
+            sequence_no: seq,
+            ...basePayload,
+          })
+          if (iErr) return NextResponse.json({ error: iErr.message }, { status: 400 })
+        }
         // Keep S1 Sidang pembimbing_1 in sync with pembimbing_2
         if (source === 'pbl_groups' && a.roleKey === 'pembimbing_2') {
-          await admin.from('pbl_assessors').update(payload).eq('group_id', id).eq('assessor_role', 'pembimbing_1')
+          const { data: existingP1 } = await admin
+            .from('pbl_assessors')
+            .select('id')
+            .eq('group_id', id)
+            .eq('assessor_role', 'pembimbing_1')
+            .maybeSingle()
+          if (existingP1?.id) {
+            await admin.from('pbl_assessors').update(basePayload).eq('id', existingP1.id)
+          } else {
+            await admin.from('pbl_assessors').insert({
+              group_id: id,
+              assessor_role: 'pembimbing_1',
+              sequence_no: seq + 1,
+              ...basePayload,
+            })
+          }
         }
+        seq++
       }
     }
     return NextResponse.json({ ok: true })
@@ -326,13 +389,41 @@ export async function DELETE(req: NextRequest) {
   if ('error' in auth) return auth.error
   const { admin } = auth
 
-  const { id, source } = (await req.json()) as { id: string; source: 'pbl_groups' | 's2_sessions' }
+  // Prefer query params (never stripped by proxies/Vercel edge); fallback to JSON body
+  let id = req.nextUrl.searchParams.get('id') || ''
+  let source = (req.nextUrl.searchParams.get('source') || '') as 'pbl_groups' | 's2_sessions' | ''
   if (!id || !source) {
-    return NextResponse.json({ error: 'Missing id or source' }, { status: 400 })
+    try {
+      const body = (await req.json()) as { id?: string; source?: 'pbl_groups' | 's2_sessions' }
+      id = id || body.id || ''
+      source = source || body.source || ''
+    } catch {
+      // ignore empty body
+    }
+  }
+  if (!id || (source !== 'pbl_groups' && source !== 's2_sessions')) {
+    return NextResponse.json({ error: 'Missing or invalid id / source' }, { status: 400 })
   }
 
-  const table = source === 'pbl_groups' ? 'pbl_groups' : 's2_sessions'
-  const { error } = await admin.from(table).delete().eq('id', id)
+  if (source === 'pbl_groups') {
+    // Delete child score tables referencing pbl_group_members(id) without ON DELETE CASCADE
+    const { data: members } = await admin.from('pbl_group_members').select('id').eq('group_id', id)
+    const memberIds = (members || []).map((m) => m.id)
+    if (memberIds.length > 0) {
+      await admin.from('pbl_assessment_scores').delete().in('student_id', memberIds)
+      await admin.from('pbl_peer_final_scores').delete().in('student_id', memberIds)
+    }
+    const { data: insts } = await admin.from('pbl_assessment_instances').select('id').eq('group_id', id)
+    const instIds = (insts || []).map((i) => i.id)
+    if (instIds.length > 0) {
+      await admin.from('pbl_assessment_scores').delete().in('instance_id', instIds)
+    }
+    const { error } = await admin.from('pbl_groups').delete().eq('id', id)
+    if (error) return NextResponse.json({ error: error.message }, { status: 400 })
+    return NextResponse.json({ ok: true })
+  }
+
+  const { error } = await admin.from('s2_sessions').delete().eq('id', id)
   if (error) return NextResponse.json({ error: error.message }, { status: 400 })
   return NextResponse.json({ ok: true })
 }
